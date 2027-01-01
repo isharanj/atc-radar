@@ -178,6 +178,13 @@ class GeminiTest(unittest.TestCase):
         outcomes = [parser.schema.validate(json.loads(out), parser.normalise(said), aircraft)["status"] for said, out in examples]
         self.assertEqual(outcomes, ["ok"] * 4 + ["clarify"] * 2 + ["rejected"] + ["clarify"] * 2 + ["rejected"])
 
+    def test_prompt_examples_give_fields_in_alphabetical_order(self):
+        """In responseFormat mode the real API drops altitude_ft if verb comes before it (seen on 1 Jan 2027)."""
+        for out in re.findall(r"^(\{.+\})$", config.PROMPT, re.MULTILINE):
+            for command in json.loads(out)["commands"]:
+                names = list(command)
+                self.assertEqual(names, ["type", *sorted(names[1:])])
+
     # --- Transcript as data (NFR-SEC-03) ---
 
     def test_transcript_is_inside_delimiters(self):
