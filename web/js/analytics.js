@@ -43,7 +43,11 @@
   const where = (spot) => `${spot.distance_nm.toFixed(1)} NM, bearing ${geo.formatHeading(spot.bearing_deg)}°`;
   const levels = (spot) => `${geo.formatLevel(spot.min_alt_ft)} to ${geo.formatLevel(spot.max_alt_ft)}`;
 
-  /** Show a tooltip for a chart mark: a strong first line, then details. */
+  /**
+   * Show a tooltip for a chart mark: a strong first line, then details. Only marks
+   * with a tabindex listen for focus, because Chrome makes every SVG element that
+   * does a Tab stop, and the tables hold the same data (NFR-USE-01).
+   */
   function addTip(mark, title, details = "") {
     const tip = $("tip");
     const show = (x, y) => {
@@ -56,6 +60,7 @@
     mark.classList.add("mark");
     mark.addEventListener("pointermove", (e) => show(e.clientX, e.clientY));
     mark.addEventListener("pointerleave", hide);
+    if (!mark.hasAttribute("tabindex")) return;
     mark.addEventListener("focus", () => {
       const box = mark.getBoundingClientRect();
       show(box.right, box.top);

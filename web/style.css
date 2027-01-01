@@ -78,6 +78,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .left { min-height: 0; display: flex; flex-direction: column; }
 .scope { position: relative; flex: 1; min-height: 0; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+canvas:focus-visible { outline-offset: -3px; } /* outside, the panels would cover it */
 
 .status, .legend {
   position: absolute;

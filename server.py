@@ -334,6 +334,7 @@ class RadarHandler(SimpleHTTPRequestHandler):
 class RadarServer(ThreadingHTTPServer):
     # On Windows, address reuse lets a second server silently share the port.
     allow_reuse_address = os.name != "nt"
+    request_queue_size = config.CONNECTION_QUEUE
 
 
 def main():

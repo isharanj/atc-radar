@@ -41,7 +41,8 @@ body.analytics { height: auto; min-height: 100vh; font-variant-ligatures: none; 
 .hotspot { fill: var(--encounter); fill-opacity: 0.6; stroke: var(--encounter); }
 .hit { fill: transparent; }
 .mark:hover .traffic, .mark:hover .encounter { filter: brightness(1.25); }
-.mark:hover .hotspot, .mark:focus .hotspot { stroke: var(--text); stroke-width: 2; }
+.mark:hover .hotspot { stroke: var(--text); stroke-width: 2; }
+.mark:focus-visible .hotspot { stroke: var(--cyan); stroke-width: 3; }
 .mark:focus { outline: none; }
 
 .key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 0; margin-bottom: 8px; list-style: none; color: var(--dim); }

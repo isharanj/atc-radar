@@ -149,7 +149,7 @@ Until then, these rows use the last complete 3.5 run: 82 cases, prompt version 3
 
 Over the three complete 3.5 runs, p95 was 6.0, 4.1 and 3.9 s in gemini-first mode, and 4.3, 2.8 and 3.4 s in rules-first mode.
 
-The two models were not measured at the same time. 3.5 also had a p95 of 1.5 s in the 40 answers fetched shortly before the 3.1 run, so these numbers do not show that 3.1 is faster. Google's deprecations page gives 7 May 2027 as the shutdown date of `gemini-3.1-flash-lite`, with 3.5 as its replacement. Its own model page does not mention a date. 3.5 has no announced date.
+The two models were not measured at the same time. 3.5 also had a p95 of 1.5 s in the 40 answers fetched shortly before the 3.1 run, so these numbers do not show that 3.1 is faster. Google's deprecations page gives 7 May 2027 as the earliest shutdown date of `gemini-3.1-flash-lite`, with 3.5 as its replacement. Its own model page does not mention a date. 3.5 has no announced date.
 
 ### Default
 

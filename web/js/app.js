@@ -353,6 +353,16 @@
     updatePanel();
   }
 
+  /** FR-RAD-06, NFR-USE-01: the next (+1) or previous (-1) aircraft in callsign order. */
+  function selectNext(step) {
+    const list = [...aircraft()].sort((a, b) => a.cs.localeCompare(b.cs) || String(a.id).localeCompare(String(b.id)));
+    if (!list.length) return;
+    const at = list.findIndex((a) => a.id === state.selectedId);
+    const ac = list[at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length];
+    select(ac);
+    $("radar-said").textContent = `${ac.cs} selected`; // for screen readers
+  }
+
   /** "350 → 360" when a clearance differs from the current value. */
   function withTarget(now, target) {
     return target === null || target === now ? now : `${now} → ${target}`;
@@ -537,6 +547,12 @@
     $("radar").addEventListener("pointerdown", (e) => {
       const ac = radar.pick(e.offsetX, e.offsetY);
       if (ac) select(ac);
+    });
+    const STEPS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+    $("radar").addEventListener("keydown", (e) => {
+      if (!STEPS[e.key] || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault(); // no page scrolling
+      selectNext(STEPS[e.key]);
     });
     addEventListener("keydown", (e) => {
       if (e.key === "Escape") select(null);

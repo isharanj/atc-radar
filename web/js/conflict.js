@@ -94,8 +94,24 @@
   /** One aircraft with its path and the values stage A needs. */
   function makeTrack(ac, look) {
     const v = geo.project(0, 0, ac.hdg, ac.gs / 3600); // NM per second
-    return { ac, path: predict(ac, look), vx: v.x, vy: v.y, steady: isSteady(ac), maxGs: Math.max(ac.gs, ac.tGs ?? 0) };
+    const path = predict(ac, look);
+    const box = { x: span(path.x), y: span(path.y), alt: span(path.alt) };
+    return { ac, path, box, vx: v.x, vy: v.y, steady: isSteady(ac), maxGs: Math.max(ac.gs, ac.tGs ?? 0) };
   }
+
+  /** [lowest, highest] of a list of numbers. */
+  function span(values) {
+    let low = Infinity;
+    let high = -Infinity;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] < low) low = values[i];
+      if (values[i] > high) high = values[i];
+    }
+    return [low, high];
+  }
+
+  /** True when two spans are at least `gap` apart. */
+  const clearBy = (p, q, gap) => p[0] - q[1] >= gap || q[0] - p[1] >= gap;
 
   /** FR-CON-02: tracks of the aircraft that take part in detection. */
   function predictAll(aircraft, sep) {
@@ -113,8 +129,13 @@
     return { t, d: Math.hypot(dx + vx * t, dy + vy * t) };
   }
 
-  /** FR-CON-03, stage A: true when the pair cannot come within h in time. */
-  function cannotMeet(A, B, h, look) {
+  /**
+   * FR-CON-03, stage A: true when the pair cannot come within h in time. The
+   * boxes around the two paths skip pairs that are always apart in level or
+   * position, which keeps a cycle fast with 150 aircraft (NFR-PER-02).
+   */
+  function cannotMeet(A, B, { h, v, look }) {
+    if (clearBy(A.box.alt, B.box.alt, v) || clearBy(A.box.x, B.box.x, h) || clearBy(A.box.y, B.box.y, h)) return true;
     const dx = B.ac.x - A.ac.x;
     const dy = B.ac.y - A.ac.y;
     if (Math.hypot(dx, dy) > ((A.maxGs + B.maxGs) / 3600) * look + h) return true;
@@ -160,7 +181,7 @@
     const found = [];
     for (let i = 0; i < tracks.length; i++) {
       for (let j = i + 1; j < tracks.length; j++) {
-        if (cannotMeet(tracks[i], tracks[j], sep.h, sep.look)) continue;
+        if (cannotMeet(tracks[i], tracks[j], sep)) continue;
         const c = checkPair(tracks[i], tracks[j], sep);
         if (c) found.push(c);
       }
@@ -177,7 +198,7 @@
    */
   function staysApart(A, B, sep, fromS) {
     const h = sep.h + C.RESOLVE_MARGIN_NM; // covers the slight curve of a turn within a step
-    if (fromS === 0 && cannotMeet(A, B, h, sep.look)) return true;
+    if (fromS === 0 && cannotMeet(A, B, { ...sep, h })) return true;
     const a = A.path;
     const b = B.path;
     for (let k = Math.ceil(fromS / C.STEP_S); k < a.x.length - 1; k++) {

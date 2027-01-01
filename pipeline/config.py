@@ -17,6 +17,7 @@ WEB_DIR = ROOT_DIR / "web"
 ENV_FILE = ROOT_DIR / ".env"
 HOST = "127.0.0.1"  # NFR-SEC-04: reachable from this machine only
 PORT = 8000
+CONNECTION_QUEUE = 128  # Python's 5 is fewer than a browser opens for one page, so files could go missing
 
 
 def env(name):

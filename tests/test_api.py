@@ -13,6 +13,7 @@ used, so nothing here uses the internet or a request limit.
 import contextlib
 import io
 import json
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -118,6 +119,14 @@ class ApiTest(unittest.TestCase):
         return [token for _, token, _ in self.feed.requests]
 
     # --- Routes and parameters (SRS 10.2) ---
+
+    def test_a_busy_server_keeps_a_page_load_waiting(self):
+        # A browser opens 6 connections or more at once. A refused one would leave out a script.
+        httpd = server.RadarServer(("127.0.0.1", 0), server.RadarHandler)  # listens, but accepts nothing yet
+        self.addCleanup(httpd.server_close)
+        for _ in range(20):
+            client = socket.create_connection(httpd.server_address, timeout=5)
+            self.addCleanup(client.close)
 
     def test_health(self):
         status, body, headers = self.get("/api/health")

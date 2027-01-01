@@ -41,7 +41,8 @@ VALUES = {"altitude": "altitude_ft", "heading": "heading_deg", "turn_by": "degre
 
 
 RULES = "Rules only"
-MODES_SHOWN = {"gemini-first": "Gemini-first", "rules-first": "Rules-first"}
+# Rules-first needs fewer requests and goes first, so a daily limit is more likely to leave it complete.
+MODES_SHOWN = {"rules-first": "Rules-first", "gemini-first": "Gemini-first"}
 
 
 # --- Cases --------------------------------------------------------------------------------
@@ -100,6 +101,7 @@ class CachedGemini:
         self.asked = set()  # keys fetched in this run
         self.entry = None  # of the last ask(): raw, mode, latency_ms, failures
         self.fetched = False  # did the last ask() call Gemini?
+        self.cached = False  # is the last answer from an earlier run?
         self._last_call = -math.inf
         try:
             self._cache = json.loads(config.EVAL_CACHE.read_text(encoding="utf-8"))
@@ -120,6 +122,7 @@ class CachedGemini:
             self.asked.add(key)
             self.save()
         self.entry = self._cache[key]
+        self.cached = key not in self.asked
         return self.entry["raw"], self.entry["mode"]
 
     def save(self):
@@ -174,7 +177,7 @@ def run_parser(client, fixture, cases, mode="gemini-first", model=None):
             extra = {"sent": client.entry is not None, "raw_output": got["raw_output"]}
             if client.entry:
                 latency = client.entry["latency_ms"]  # the work around the request takes under 1 ms
-                extra |= {"cached": not client.fetched, "failures": client.entry["failures"], "raw_output": client.entry["raw"]}
+                extra |= {"cached": client.cached, "failures": client.entry["failures"], "raw_output": client.entry["raw"]}
                 if got["source"] != "gemini":  # the reply did not fit the schema and the rules answered
                     got = {**got, "status": "failed", "callsign": None, "commands": [], "issues": ["The reply does not fit the schema."]}
             rows.append({**score(case, expected(case, fixture), got, latency), **extra})

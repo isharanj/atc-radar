@@ -136,6 +136,8 @@ atc-radar/
 ├── server.py              static files, live proxy, analytics + command APIs, optional collector thread
 ├── .env.example           GEMINI_API_KEY=, GEMINI_MODEL=gemini-3.5-flash-lite
 ├── README.md
+├── LICENSE                MIT
+├── docs/                  traceability.md, screenshots for the README
 ├── pipeline/
 │   ├── config.py          airports, minima, cleaning limits
 │   ├── feeds.py           fetch + parse adsb.lol / OpenSky, cleaning rules
@@ -173,7 +175,7 @@ The radar draws every aircraft around one airport on an HTML canvas and runs a s
 | FR-RAD-03 | Show a rotating sweep (one turn per 4 s); hide it when paused or when the OS asks for reduced motion. | Could |
 | FR-RAD-04 | Draw each aircraft as a square symbol with a 1-minute velocity leader line, a trail of its last 6 positions (one every 4 sim-seconds) and a data block: line 1 callsign; line 2 flight level in hundreds, ↑ or ↓ when vertical rate exceeds 300 ft/min, cleared level if different, ground speed (e.g. `350↑360 452`). | Must |
 | FR-RAD-05 | Colour aircraft green when separated, amber when a conflict is predicted, pulsing red when separation is lost, cyan when selected. Aircraft on the ground show as a small dim dot without a label. | Must |
-| FR-RAD-06 | Select an aircraft by clicking within 16 px of its symbol or on its data block; Escape clears the selection. Draw the selected aircraft’s predicted trajectory as a dotted line. | Must |
+| FR-RAD-06 | Select an aircraft by clicking within 16 px of its symbol or on its data block, or with the arrow keys while the radar has keyboard focus (in callsign order); Escape clears the selection. Draw the selected aircraft’s predicted trajectory as a dotted line. | Must |
 | FR-RAD-07 | Show the selected aircraft’s callsign, type, altitude (→ cleared level), speed, heading (→ cleared heading), vertical rate and source. For simulated aircraft, offer manual forms for heading, level (360 means FL360; 8000 means 8,000 ft) and speed. | Must |
 | FR-RAD-08 | Generate simulated traffic entering at a random bearing at 95% of range: 70% overflights (420–490 kt, FL240–FL380) aimed within 45% of range of the centre; 30% arrivals (FL140–FL200, 300–360 kt) cleared to 4,000 ft and 220 kt that home on the airport inside 25 NM unless vectored. Remove arrivals inside 3 NM (logged as landed) and any aircraft beyond 108% of range. Keep the count at the Traffic slider value (4–30). | Must |
 | FR-RAD-09 | Fly simulated aircraft with a standard-rate turn of 3°/s toward the cleared heading (shortest way unless a turn direction was instructed), climb at 2,000 ft/min, descend at 1,800 ft/min and change speed at 1 kt/s, in sub-steps of at most 0.5 s. | Must |
@@ -596,7 +598,8 @@ The report compares rules and Gemini per category: the expected result is that r
 - [ ] `python -m pipeline.seed_demo` then `python server.py --collect EGLL` start without errors
 - [ ] Radar loads at Delhi with traffic and one injected conflict shown amber with a countdown
 - [ ] Apply the suggested resolution: the conflict clears and the log records it
-- [ ] Say “IndiGo … climb flight level …” into the microphone: result card shows source Gemini, readback is spoken, the aircraft climbs
+- [ ] 4a. Say a clear command into the microphone, “IndiGo … climb flight level …”: result card shows source rules, readback is spoken, the aircraft climbs
+- [ ] 4b. Say a loosely worded one, “IndiGo … could you take it up to flight level … for me”: result card shows source Gemini, readback is spoken, the aircraft climbs
 - [ ] Give an instruction that would cause a conflict: the safety warning appears and Cancel leaves the aircraft unchanged
 - [ ] Remove the API key from `.env` (no restart needed: the server reads `.env` again for each command): commands still work through rules, labelled as such
 - [ ] Switch to Live at London Heathrow: real aircraft appear, commands are refused
@@ -754,4 +757,7 @@ Changes made from 1 Jan 2027 on, after the original Word version (`SRS.docx`). T
 | How a pending instruction is answered, replaced and dropped; its test suite | FR-AI-16, 3.1, 13.1, Appendix B |
 | `also_acceptable` and the acceptable rate; an unsafe execution is anything run that is neither the label nor acceptable | 12.1, 13.2 |
 | Case fields, scoring, cache and raw result files of the evaluation defined | 13.2 |
+| Aircraft can be selected with the arrow keys, because NFR-USE-01 asks for everything to work with the keyboard alone | FR-RAD-06 |
+| Added `LICENSE` and `docs/` (traceability table, README screenshots) | 3.1 |
+| Demo step 4 split into a clear command (source rules) and a loosely worded one (source Gemini), to match the `rules-first` default | 13.3 |
 | Diagrams redrawn in Mermaid; originals remain in `SRS.docx` | 3, 9 |

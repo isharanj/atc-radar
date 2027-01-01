@@ -34,7 +34,9 @@
   <main>
     <div class="left">
     <section class="scope" aria-label="Radar">
-      <canvas id="radar" role="img" aria-label="Radar scope. Click an aircraft to select it."></canvas>
+      <!-- Focusable, so that aircraft can be selected without a mouse (NFR-USE-01) -->
+      <canvas id="radar" tabindex="0" role="application" aria-label="Radar scope. Arrow keys select an aircraft, Escape clears the selection."></canvas>
+      <p id="radar-said" class="sr-only" role="status"></p>
       <p id="status" class="status"></p>
       <ul class="legend" aria-label="Aircraft colours">
         <li class="key-green">Separated</li>
@@ -109,7 +111,7 @@
 
       <section>
         <h2>Selected aircraft</h2>
-        <p id="selected-none" class="hint">Click an aircraft on the radar.</p>
+        <p id="selected-none" class="hint">Click an aircraft on the radar, or press Tab to reach the radar and use the arrow keys.</p>
         <div id="selected" hidden>
           <p id="sel-cs" class="callsign"></p>
           <dl class="facts">

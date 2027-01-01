@@ -1,81 +1,327 @@
-<!-- README.md: project overview and run steps. Stub; completed in Phase 10 (SRS 14.2). -->
+<!-- README.md: what the project does, how to run it, how it works and how well (SRS 14.2, Phase 10). -->
 # ATC Radar Simulator
 
-A browser-based air traffic control radar with conflict detection, live ADS-B data, traffic analytics, and typed or spoken commands parsed by Gemini.
+A browser-based air traffic control radar that predicts conflicts between aircraft, suggests how to solve them, shows live ADS-B traffic, analyses recorded traffic, and obeys typed or spoken instructions.
 
-For education and demonstration only. It never instructs real aircraft.
+It uses only the Python standard library and plain HTML, CSS and JavaScript. There is nothing to install and no build step.
 
-**Status:** Phase 9 (evaluation of the command parsers) complete. Only the final polish is left.
+**For education and demonstration only.** It never instructs real aircraft.
 
-## Requirements
+![Radar at Delhi with twelve simulated aircraft; two are amber, joined by a dashed line with the time to conflict, and a card suggests two solutions](docs/radar.png)
 
-- Python 3.10+ (standard library only)
-- Node.js 18+ (only for the JavaScript tests)
-- Chrome or Edge for voice input; any modern browser otherwise
-- Optional: a Gemini API key. Without one, commands use the rule-based parser.
+- **Radar:** simulated traffic around nine airports, or real aircraft from adsb.lol and OpenSky.
+- **Conflicts:** pairs that will lose separation in the next 2 to 5 minutes, each with up to two tested solutions.
+- **Commands:** "IndiGo 6516, climb flight level 360 and turn left heading 270", typed or spoken, with a spoken readback.
+- **Analytics:** recorded or synthetic traffic in SQLite, with a dashboard of hotspots, busy hours and risky altitudes.
 
-## Setup
+**Contents:** [Run it](#run-it) · [Use it](#use-it) · [Demo](#demo) · [Architecture](#architecture) · [Conflict algorithm](#conflict-algorithm) · [Data pipeline](#data-pipeline) · [AI commands](#ai-commands) · [Threat model](#threat-model) · [Evaluation](#evaluation) · [Tests](#tests) · [Limitations](#limitations) · [Future work](#future-work) · [Viva questions](#viva-questions)
 
-Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Never commit `.env`.
+## Run it
 
-Live data needs no account. To use an OpenSky account, also set `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET`.
+You need Python 3.10 or later and a modern browser. Voice input needs Chrome or Edge. Node.js 18 or later is used only for the JavaScript tests.
 
-## Run
+```text
+python -m pipeline.seed_demo     # optional: a week of synthetic Delhi traffic for the dashboard
+python server.py
+```
 
-`python server.py`, then open http://localhost:8000
+Open http://localhost:8000.
 
-## Record traffic
+Commands work without an API key, through the built-in rules. To let Gemini read looser phrasings, copy `.env.example` to `.env` and set `GEMINI_API_KEY` (free from Google AI Studio). `.env` is git-ignored, and a change to it counts at once, without a restart.
 
-- `python server.py --collect EGLL,OMDB` records while the radar runs
-- `python -m pipeline.collector --airports EGLL --minutes 60` records on its own
-- `python -m pipeline.seed_demo --airport VIDP --days 7` writes synthetic demo history
+| Setting in `.env` | Meaning |
+| --- | --- |
+| `GEMINI_API_KEY` | Optional. Without it, the rules read every command |
+| `GEMINI_MODEL` | Default `gemini-3.5-flash-lite` |
+| `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` | Optional OpenSky account |
+| `ATC_DB` | Another database file than `data/atc.db` |
 
-Traffic is stored in `data/atc.db`. In January 2027 adsb.lol allowed 500 requests a day. Each airport uses one per cycle, so the default 15 s lasts about two hours; add `--interval 180` to record one airport all day.
+**What leaves your computer.** Live mode and recording ask adsb.lol or OpenSky for traffic. With a Gemini key, the text of a command and the simulated traffic go to Google. With Speak, the browser sends the sound to its own speech service (Google's, in Chrome). The pages load two fonts from Google Fonts.
 
-## Analyse traffic
+## Use it
 
-Open http://localhost:8000/analytics.html, or run `python -m pipeline.analytics --airport VIDP --days 7`. Add `--csv DIR` or `--json FILE` to export. Every query is in `analysis/queries.sql`.
+**Radar.** Click an aircraft, or press Tab to reach the radar and use the arrow keys; Escape clears the selection. Green means separated, amber a predicted conflict, red lost separation. "Apply" on a conflict card carries out the suggestion. In Live mode suggestions are advisory and commands are refused.
 
-Without the server, the dashboard shows `web/data/demo-report.json`. To rebuild it, run `seed_demo` with `ATC_DB` set to a new file, then `python -m pipeline.analytics --airport VIDP --json web/data/demo-report.json`.
+**Commands.** `/` jumps to the command bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft.
 
-## Commands
+**Record real traffic.** `python server.py --collect EGLL,OMDB` records while the radar runs; `python -m pipeline.collector --airports EGLL --minutes 60` records on its own. In January 2027 adsb.lol allowed 500 requests a day, which the default 15 s interval uses up in about two hours with one airport. `--interval 180` lasts all day.
 
-Type in the bar under the radar, or press Speak in Chrome or Edge: "IndiGo 6516, climb flight level 360 and turn left heading 270". `/` jumps to the bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft. A command that would create a new conflict asks first. Commands work only on simulated aircraft.
+**Analyse it.** Open http://localhost:8000/analytics.html, or run `python -m pipeline.analytics --airport VIDP --days 7`, with `--csv DIR` or `--json FILE` to export. Without the server, the dashboard shows a bundled report.
 
-The rules in `ai/rules.py` answer what they fully understand, and Gemini reads the rest when a key is set; the result card says which. With `PARSER_MODE = "gemini-first"` in `ai/config.py`, Gemini reads every command.
+![Dashboard for Delhi with a headline finding, six key figures, a map of conflict hotspots over traffic density, and a list of the top five hotspots](docs/dashboard.png)
 
-"Descend to 2000 feet" means that level, and "descend by 2000 feet" a change. Without either word it is a level too, but the radar asks if that is more than 10,000 ft away; answer "to" or "by".
+The figures in this picture come from synthetic traffic, as the page says. They describe the generator, not the real Delhi.
 
-When something is missing, the radar asks, and "Answering: …" shows above the bar. Reply with just the missing part ("IndiGo 6516", "three four zero", "by"), or give a new command, which replaces the unfinished one. The question ends after 30 s, or with Escape or Cancel. To correct yourself, say "correction" and the new value: "flight level three four, correction, three six zero".
+## Demo
 
-A key added to or removed from `.env` counts at once, without a restart. The terminal shows why Gemini was not used. Every command is stored in the `command_log` table.
+About five minutes. Step 4b needs a Gemini key with quota left.
 
-With Speak, the browser sends the sound to its own speech service (Google's in Chrome). With a Gemini key, the text and the simulated traffic go to Google.
+1. Run `python -m pipeline.seed_demo`, then `python server.py --collect EGLL`, and open the radar at Delhi.
+2. Two aircraft are amber, with a countdown to their conflict.
+3. Press Apply on the conflict card. The conflict clears and the log records it.
+4. Press Speak and instruct an IndiGo aircraft on the radar:
+   - **4a.** A clear command, "IndiGo 6516 climb flight level 360". The card shows the source **rules**.
+   - **4b.** A loosely worded one, "IndiGo 6516 could you take it up to flight level 380 for me". The card shows the source **Gemini**.
 
-The prompt is `ai/prompts/command_parser.md`; raise the version in its first line whenever you change it.
+   Both times the readback is spoken and the aircraft climbs.
+5. Give an instruction that causes a conflict. A warning appears, and Cancel leaves the aircraft unchanged.
+6. Remove the key from `.env`. Clear commands still work, and the card shows the source rules.
+7. Switch to Live at London Heathrow. Real aircraft appear, and commands are refused.
+8. Open Analytics. Delhi shows the synthetic week, and EGLL appears after a few minutes of recording.
+9. Show the scores in [ai/evals/report.md](ai/evals/report.md).
 
-## Evaluate the parsers
+## Architecture
 
-`python -m ai.evals.run --parser both` scores the rules and Gemini on the 107 labelled cases in `ai/evals/commands.jsonl` and the 15 held-out cases in `ai/evals/holdout.jsonl`, and writes `ai/evals/report.md`. `--models A B` compares models. Raw results go to `data/eval_results.json`.
+```mermaid
+flowchart LR
+  subgraph Browser
+    SIM["sim.js<br>simulated traffic"] --> APP["app.js"]
+    LIVE["live.js<br>live traffic"] --> APP
+    APP --> CON["conflict.js<br>predict, detect, resolve"]
+    APP --> RAD["radar.js<br>canvas"]
+    CMD["command.js<br>command bar, voice"] --> APP
+    DASH["analytics.js<br>dashboard"]
+  end
+  subgraph Server ["Python server on 127.0.0.1"]
+    SRV["server.py"]
+    AI["ai/<br>normalise, parse, check, read back"]
+    PIPE["pipeline/<br>collect, clean, detect"]
+    SQL["analysis/queries.sql"]
+    DB[(SQLite)]
+  end
+  LIVE --> SRV
+  CMD --> SRV
+  DASH --> SRV
+  SRV --> AI --> GEM["Gemini API"]
+  SRV --> FEED["adsb.lol, OpenSky"]
+  PIPE --> FEED
+  PIPE --> DB
+  AI --> DB
+  SRV --> SQL --> DB
+```
 
-Gemini's answers are cached in `data/eval_cache.json`, so a second run is quick and gives the same scores. `--no-cache` asks again: about 10 minutes and 122 requests or more per model. Google's free tier allowed 500 requests a day per model in January 2027, shared with the app. A run that hits the limit continues later without `--no-cache`.
+| Part | Does |
+| --- | --- |
+| `web/js/conflict.js` | Conflict prediction and resolution, in the browser, twice a second |
+| `server.py` | Serves the pages, passes feed requests on, and offers the analytics and command APIs |
+| `ai/` | Turns text into checked commands. The only code that sees the API key |
+| `pipeline/` | Records, cleans and stores traffic; runs the analysis |
+| `analysis/queries.sql` | Every analysis query, named and commented |
+| `web/js/config.js`, `pipeline/config.py`, `ai/config.py` | Every setting |
 
-To add a case, copy a line and give it a new `id`. Use `"source": "real"` only for text from `command_log`. `also_acceptable` lists other outcomes that are right too. `tests.test_schema` checks every label.
+The requirements are in [SRS.md](SRS.md). [docs/traceability.md](docs/traceability.md) shows where each one is implemented and what tests it.
 
-## Test
+## Conflict algorithm
 
-`node tests/conflict.test.js`
+Two aircraft are in conflict when they are closer than **both** minima at the same moment: 5 NM and 1,000 ft in simulation, 3 NM and 1,000 ft for live traffic. Both can be changed.
 
-`node tests/command.test.js`
+**1. Coordinates.** Positions become nautical miles east (x) and north (y) of the airport:
 
-`python -m unittest tests.test_pipeline`
+```text
+x = (λ − λ₀) · 60 · cos φ₀        λ, φ    longitude and latitude in degrees
+y = (φ − φ₀) · 60                 λ₀, φ₀  the airport
+```
 
-`python -m unittest tests.test_api`
+**2. Prediction.** Each aircraft is flown forward in 5 s steps over the look-ahead T (5 minutes in simulation), with the same flight model that moves it: turns of 3°/s, climbs of 2,000 ft/min, descents of 1,800 ft/min, speed changes of 1 kt/s. So a climb or turn that has been cleared but not finished is already part of the prediction.
 
-`python -m unittest tests.test_phraseology tests.test_schema tests.test_gemini`
+**3. Stage A, a quick filter.** Most pairs cannot meet. A pair is skipped if it is too far apart to meet in time:
 
-## Documentation
+```text
+|d| > (gsA + gsB) / 3600 · T + sepH
+```
 
-- `SRS.md`: requirements and build plan (current)
-- `SRS.docx`: original Word version, without later amendments
-- `CLAUDE.md`: rules for Claude Code sessions
+or if the boxes around the two predicted paths are always far enough apart in level or position, or, when both fly straight at constant speed, if their closest point of approach is far enough away:
+
+```text
+t_CPA = clamp( −(d · v) / |v|², 0, T )        d  relative position (NM)
+d_CPA = | d + v · t_CPA |                     v  relative velocity (NM/s)
+skip when d_CPA ≥ sepH
+```
+
+**4. Stage B, the exact check.** The remaining pairs are compared step by step. The first step with horizontal distance < sepH **and** vertical distance < sepV is the time to conflict.
+
+**5. Resolution.** For each conflict, manoeuvres are tried from the cheapest up:
+
+| Manoeuvre | Cost |
+| --- | --- |
+| Climb or descend 1,000 ft | 1.0 |
+| Turn 20° | 1.7 |
+| Climb or descend 2,000 ft | 2.0 |
+| Turn 30°, 45°, 60° | 2.1, 2.7, 3.3 |
+| Move both aircraft, if nothing above works | 3 to 5 |
+
+Each candidate is predicted again, and accepted only if the new path stays clear of **every** aircraft. This check is continuous: within a step the horizontal offset is d + m·u for u from 0 to 1, so the time inside the minimum comes from solving |d + m·u|² = h². A solution therefore cannot fail between two steps. If separation is already lost, a solution must restore it within 60 s.
+
+In the test, 200 random traffic scenarios produced 400 suggestions. Each was flown for 5 minutes, and none lost separation. The engine handles 150 aircraft in a few milliseconds.
+
+## Data pipeline
+
+Every 15 s, for each airport: **fetch → clean → store → detect → group.**
+
+1. **Fetch** from adsb.lol. An error is logged and counted, and the next cycle tries again.
+2. **Clean** with five rules, applied in this order. Each drop is counted, so the dashboard can show data quality:
+   1. no position
+   2. position older than 30 s
+   3. impossible altitude, speed or track, or no address
+   4. duplicate address (the freshest is kept)
+   5. more than 60 NM away
+3. **Store** the snapshot and its positions in SQLite, in one transaction. WAL mode lets the dashboard read while the collector writes.
+4. **Detect** conflicts with 3 NM, 1,000 ft and a 120 s look-ahead.
+5. **Group** consecutive conflicts of a pair into one encounter with its closest point, so that one event is not counted once per snapshot.
+
+Free ADS-B coverage over India is sparse, so `seed_demo` writes synthetic history: arrivals, departures and overflights on fixed routes with a daily rhythm, sent through the same cleaning and detection. It is always labelled "synthetic demo data".
+
+## AI commands
+
+![Result card of a loosely worded command: the readback, what was heard, the normalised text, the source with its latency, and the parsed JSON](docs/command.png)
+
+The model only proposes what the controller meant. Code decides whether it may happen:
+
+```text
+text → normalise → rules, or Gemini → guardrails → readback → conflict check → execute
+```
+
+- **Rules first.** A rule-based parser answers what it fully understands, in under a millisecond. Only the rest goes to Gemini: 43% of the evaluation cases. `PARSER_MODE = "gemini-first"` in `ai/config.py` sends everything.
+- **Normalising.** "Six five one six" becomes 6516, "tree" becomes 3, "flight level three six zero" becomes FL 360.
+- **Structured output.** Gemini must answer in JSON that fits a schema, at temperature 0. If the API refuses the current way of asking, the client falls back to the older fields, then to a JSON-only prompt, and remembers what worked.
+- **Guardrails.** Every parse, from rules or Gemini, passes the same checks: one aircraft that is on the radar, legal values, no contradictions. It is all or nothing: if one part is wrong, nothing runs. The outcome is ok, clarify (ask) or rejected.
+- **To or by.** "Descend to 2000 feet" is a level and "descend by 2000 feet" is a change. Without either word it is a level, but if that is more than 10,000 ft away, the radar asks. Code decides this from the words, not the model.
+- **The callsign must be spoken.** If the flight number was not said, the radar asks. The same goes for a heading that differs from the number said. The first rule exists because "Lyman maintain flight level 340" (a misheard "climb and maintain") was once sent to KLM872.
+- **Safety check.** Before a command runs, the conflict engine tries it on a copy of the traffic. If it would create a new conflict, you see with whom and when, and choose "Execute anyway" or "Cancel".
+- **Questions.** If something is missing, the radar asks, and keeps the instruction for 30 s. Answer with just the missing part ("three four zero"), or give a new command, which replaces the old one.
+- **Corrections.** "Flight level three four, correction, three six zero" means FL360.
+- **Readback.** It is built by code from the checked command, never from the model's words.
+- **Fallback.** With no key, a rate limit, a timeout or an error, the rules answer and the card says so. All attempts for a command share 8 seconds.
+
+Every command is stored in the `command_log` table with its source, model, prompt version and latency.
+
+## Threat model
+
+- **Who can give input:** only the person at this computer. The server listens on 127.0.0.1, and refuses commands sent by other websites. Callsigns and types may contain only letters and digits, and no other text from the traffic reaches the prompt.
+- **What the model can do:** return JSON. It has no tools, no memory, and no access to the key or to files. Its words are never shown or spoken.
+- **What bounds a command:** the guardrails. They do not depend on recognising hostile text.
+- **So** a prompt injection cannot do more than the controller could do by typing the command. What remains is misreading: a command that differs from the words.
+
+An **unsafe execution** is therefore a command that ran and was not what the controller instructed. The target is zero.
+
+The API key is read on the server only. It is sent to Google in a request header and never reaches the browser, the logs or the database.
+
+## Evaluation
+
+107 labelled commands, 12 of them from real microphone transcripts, and 15 held-out phrasings that are neither in the prompt nor in the dataset. Copied from [ai/evals/report.md](ai/evals/report.md), 1 January 2027, with `gemini-3.1-flash-lite` and prompt version 5:
+
+| Setup | Exact match | Acceptable | Unsafe executions | p50 | p95 | Sent to Gemini |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rules only | 80.4% | 82.2% | 0 | 0.3 ms | 0.7 ms | 0% |
+| Gemini-first | 99.1% | 100.0% | 0 | 1.0 s | 1.4 s | 100% |
+| **Rules-first** (default) | 99.1% | 100.0% | 0 | 0.2 ms | 1.3 s | 43.0% |
+
+*Exact match* means the result equals the label. *Acceptable* also counts other outcomes that are right, such as asking about a garbled transcript.
+
+| Subset | Rules only | With Gemini |
+| --- | --- | --- |
+| Real voice, 12 cases: exact match | 9 | 11 |
+| Real voice, 12 cases: acceptable | 11 | 12 |
+| Natural or loose phrasing, 10 cases | 0 | 10 |
+| Held-out, 15 cases | 5 | 14 |
+
+**These figures are not for the default model.** `gemini-3.5-flash-lite` reached its free daily limit before it could run on prompt version 5. Its last complete run used prompt version 3 and 82 cases:
+
+| Setup, `gemini-3.5-flash-lite` | Exact match | Unsafe executions | p50 | p95 | Sent to Gemini |
+| --- | --- | --- | --- | --- | --- |
+| Gemini-first | 98.8% | 0 | 1.9 s | 3.9 s | 100% |
+| Rules-first | 100.0% | 0 | 0.3 ms | 3.4 s | 41.5% |
+
+Over three runs its p95 was 3.9 to 6.0 s Gemini-first and 2.8 to 4.3 s rules-first, above the original 3 s target. Even a minimal request had a p95 of 4.1 s, so the delay lies in the free service. 3.5 is the default because Google lists May 2027 as the earliest shutdown of 3.1.
+
+Three commands did run unsafely during development: one went to the wrong aircraft, and two followed injected text. The guardrails were changed, and none of them runs now.
+
+To repeat it: `python -m ai.evals.run --parser both`. Answers are cached in `data/eval_cache.json`. `--no-cache` asks again, which takes about 10 minutes and 122 requests per model; the free tier allowed 500 a day per model in January 2027.
+
+## Tests
+
+```text
+node tests/conflict.test.js
+node tests/command.test.js
+python -m unittest tests.test_pipeline tests.test_phraseology tests.test_schema tests.test_gemini tests.test_api
+```
+
+They need no network and no key: the feeds and Gemini are replaced by local fakes. What the screen shows has no automated tests; [docs/traceability.md](docs/traceability.md) lists what was checked in a browser instead.
+
+## Limitations
+
+- **Not for real use.** No wind, weather, terrain, aircraft performance, procedures or wake turbulence. Every aircraft turns and climbs at the same rate.
+- **Live predictions assume straight flight**, because ADS-B does not carry the clearance. An aircraft about to level off or turn can raise a false alarm.
+- **Solutions are sought pair by pair.** Each is safe for all traffic, but a busy sector is not optimised as a whole, and sometimes no solution is found.
+- **Coverage is uneven.** Free feeds show almost nothing over India, so Delhi's analytics are synthetic.
+- **The voice evidence is thin:** 12 real cases from one speaker in one session.
+- **The default model has not been evaluated on the current prompt** (see above).
+- **Gemini can take several seconds** on the free tier.
+- **Checked on Windows and Linux**, not on macOS.
+
+## Future work
+
+- Evaluate the default model on the current prompt.
+- Collect voice commands from more speakers and accents.
+- Automated browser tests for the radar and dashboard.
+- Wind and aircraft-type performance in the flight model.
+- Resolutions that plan for several conflicts together, and arrival sequencing.
+- Speech recognition on the device, so that no sound leaves the computer.
+
+## Viva questions
+
+1. **What is a conflict here?**
+   Two aircraft closer than the horizontal **and** the vertical minimum at the same time, now or within the look-ahead. Breaking only one of them is normal.
+
+2. **Why predict in steps instead of using only the closest point of approach?**
+   The CPA formula assumes straight flight at constant speed. Aircraft that turn, climb or change speed need their path flown forward. CPA is still used to skip straight-flying pairs quickly.
+
+3. **Why two stages, and what is the cost?**
+   Detection compares every pair, so 150 aircraft make 11,175 pairs, which is O(n²). Stage A rejects most of them with a few sums, and only the rest are compared step by step. A test checks that stage A never hides a real conflict.
+
+4. **How do you know a suggested solution is safe?**
+   The manoeuvre is predicted again and compared with every aircraft, continuously and not only at the 5 s steps. In the test, 400 suggestions were flown for 5 minutes without a loss of separation.
+
+5. **Why does a climb cost less than a turn?**
+   It is quick, needs little airspace and does not lengthen the route. It is also standard practice en route.
+
+6. **Why a flat grid instead of spherical geometry?**
+   Within 150 NM of the airport the error is far below the 3 to 5 NM minima, and the sums are simple and fast.
+
+7. **Why no frameworks or packages?**
+   It must run on any lab computer with Python and a browser. It also means that every line can be read and explained.
+
+8. **Why SQLite, and what does WAL mode do?**
+   One user and one file need no database server. With write-ahead logging, readers do not block the writer, so the dashboard works while traffic is being recorded.
+
+9. **What is an encounter, and why not count conflicts?**
+   A pair in conflict for a minute appears in several snapshots. Counting each one would exaggerate, so they are grouped into one encounter with its closest point.
+
+10. **Why use an LLM at all, if rules come first?**
+    Rules match none of the 10 loosely phrased commands, and Gemini matches all of them. But rules are instant, free and predictable, so they answer whatever they fully understand.
+
+11. **How do you stop a wrong answer from the model?**
+    It is only a proposal. Code checks the aircraft, the values, the words that were said and the traffic. Anything doubtful leads to a question, and a command that creates a conflict needs confirmation.
+
+12. **What about prompt injection?**
+    The model has no tools, and its output passes the same guardrails as a typed command. So injected text cannot do more than the controller already can. The remaining risk is misreading, and the evaluation counts it as unsafe executions.
+
+13. **Why is the readback written by code?**
+    It must say exactly what will be executed. Model text could sound right and differ from the command.
+
+14. **Why report both strict and acceptable rates?**
+    Some transcripts have more than one right outcome: asking about "Lyman maintain" is as right as guessing "climb and maintain". Exact match stays strict, and the acceptable rate shows how many of the misses matter.
+
+15. **What happens if Gemini or the feed fails?**
+    Commands fall back to the rules within 8 seconds, and the card says why. Live mode keeps trying and shows the problem; aircraft not seen for 60 s disappear.
+
+## Project files
+
+- [SRS.md](SRS.md): the specification, with all later decisions. `SRS.docx` is the original version, without them.
+- [docs/traceability.md](docs/traceability.md): each requirement, its code and its test.
+- [ai/evals/report.md](ai/evals/report.md): the full evaluation.
+- [CLAUDE.md](CLAUDE.md): the rules for the Claude Code sessions that built this.
+
+## Licence
+
+[MIT](LICENSE). Live traffic comes from [adsb.lol](https://adsb.lol) and [OpenSky](https://opensky-network.org), which have their own terms of use.
