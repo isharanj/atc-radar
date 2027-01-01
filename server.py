@@ -5,9 +5,9 @@ Run it from any folder with: python server.py [--collect EGLL,OMDB]
 
 Routes so far (SRS 10.2): static files, GET /api/health, and the live data
 proxy GET /api/adsblol and GET /api/opensky. The proxy exists because the feeds
-do not let a browser page call them directly. --collect also records traffic in
-a background thread, reported at GET /api/collector. GET /api/analytics/airports,
-/report and /export serve the recorded history. POST /api/command parses a
+do not let a browser page call them directly. /api/adsblol asks adsb.fi when adsb.lol
+fails (FR-LIV-11). --collect also records traffic in a background thread, reported
+at GET /api/collector. GET /api/analytics/airports, /report and /export serve the recorded history. POST /api/command parses a
 controller instruction, POST /api/command/outcome records what became of it, and
 GET /api/ai/status describes the parser.
 
@@ -33,7 +33,7 @@ from ai import config as ai_config
 from ai import parser as ai_parser
 from pipeline import analytics, config, db  # NFR-MNT-02: address and paths come from config
 from pipeline.collector import Collector, airport_codes, interval_seconds
-from pipeline.feeds import FeedError, adsblol_url, request_json
+from pipeline.feeds import FeedError, LiveSources, area_path, request_json
 from public import PublicSite, client_key, read_session
 
 
@@ -84,24 +84,25 @@ class OpenSkyLogin:
 
 
 opensky_login = OpenSkyLogin(config.env("OPENSKY_CLIENT_ID"), config.env("OPENSKY_CLIENT_SECRET"))
+live_sources = LiveSources()  # FR-LIV-11
 
-_cache = {}  # url -> (expiry on the monotonic clock, body)
+_cache = {}  # url or area -> (expiry on the monotonic clock, (source, body))
 _cache_lock = threading.Lock()
 
 
 def cached(url, seconds, fetch):
-    """The stored body for url while it is fresh, otherwise fetch(url). Errors are not stored."""
+    """The stored reply for url while it is fresh, otherwise fetch(url). Errors are not stored."""
     with _cache_lock:
-        expiry, body = _cache.get(url, (0, None))
+        expiry, reply = _cache.get(url, (0, None))
     if time.monotonic() < expiry:
-        return body
-    body = fetch(url)
+        return reply
+    reply = fetch(url)
     now = time.monotonic()
     with _cache_lock:
         for old in [key for key, (expiry, _) in _cache.items() if expiry <= now]:
             del _cache[old]
-        _cache[url] = (now + seconds, body)
-    return body
+        _cache[url] = (now + seconds, reply)
+    return reply
 
 
 def read_numbers(query, limits):
@@ -125,20 +126,19 @@ LON = (-180, 180)
 
 
 def get_adsblol(query):
-    """GET /api/adsblol (FR-LIV-01): aircraft within dist NM of a point."""
+    """GET /api/adsblol (FR-LIV-01, FR-LIV-11): (source used, JSON) of aircraft within dist NM of a point."""
     lat, lon, dist = read_numbers(query, {"lat": LAT, "lon": LON, "dist": config.ADSBLOL_RADIUS_NM})
-    url = adsblol_url(lat, lon, dist)
-    return cached(url, config.ADSBLOL_CACHE_S, lambda u: request_json(u, timeout=config.FEED_TIMEOUT_S))
+    return cached(area_path(lat, lon, dist), config.ADSBLOL_CACHE_S, live_sources.fetch)
 
 
 def get_opensky(query):
-    """GET /api/opensky (FR-LIV-01): aircraft inside a latitude/longitude box."""
+    """GET /api/opensky (FR-LIV-01): ("opensky", JSON) of aircraft inside a latitude/longitude box."""
     box = {"lamin": LAT, "lomin": LON, "lamax": LAT, "lomax": LON}
     lamin, lomin, lamax, lomax = numbers = read_numbers(query, box)
     if lamin >= lamax or lomin >= lomax:
         raise ValueError("empty box")
     url = config.OPENSKY_URL + "?" + urlencode({name: f"{n:.4f}" for name, n in zip(box, numbers)})
-    return cached(url, config.OPENSKY_CACHE_S, fetch_opensky)
+    return cached(url, config.OPENSKY_CACHE_S, lambda u: ("opensky", fetch_opensky(u)))
 
 
 def fetch_opensky(url):
@@ -329,18 +329,19 @@ class RadarHandler(SimpleHTTPRequestHandler):
         """Answer with the feed's own JSON, or an error the browser can explain."""
         try:
             if self.server.site:
-                body, compressed = self.server.site.feed(urlsplit(self.path).path, parse_qs(query, keep_blank_values=True), route)
+                source, body, compressed = self.server.site.feed(urlsplit(self.path).path, parse_qs(query, keep_blank_values=True), route)
             else:
-                body = route(query)
+                source, body = route(query)
         except ValueError:
             self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
         except FeedError as err:
             self.send_json({"error": str(err)}, err.status)
         else:
+            headers = {"X-Feed-Source": source}  # for the status line and the credit (FR-LIV-08, FR-LIV-11)
             if self.server.site and "gzip" in self.headers.get("Accept-Encoding", ""):
-                self.send_body(compressed, headers={"Content-Encoding": "gzip"})
+                self.send_body(compressed, headers={**headers, "Content-Encoding": "gzip"})
             else:
-                self.send_body(body)
+                self.send_body(body, headers=headers)
 
     def send_analytics(self, route, query):
         site = self.server.site

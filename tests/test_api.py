@@ -3,10 +3,10 @@
 Run with: python -m unittest tests.test_api
 
 Phase 3 covers /api/health and the live data proxy (SRS 10.2, FR-LIV-02,
-FR-LIV-10); Phase 4 adds /api/collector (FR-PIP-08); Phase 5 adds /api/analytics/*
+FR-LIV-10, FR-LIV-11); Phase 4 adds /api/collector (FR-PIP-08); Phase 5 adds /api/analytics/*
 (FR-ANA-06, FR-ANA-07); Phase 7 adds /api/command, /api/command/outcome and
 /api/ai/status (FR-AI-03, FR-AI-17, NFR-SEC-04). Databases are temporary. A fake
-feed server on this machine stands in for adsb.lol and OpenSky, and no Gemini key is
+feed server on this machine stands in for adsb.lol, adsb.fi and OpenSky, and no Gemini key is
 used, so nothing here uses the internet or a request limit.
 """
 
@@ -37,13 +37,14 @@ SECRET = "s3cret-value"
 
 
 class FakeFeed(BaseHTTPRequestHandler):
-    """Plays adsb.lol, OpenSky and the OpenSky login. Set up again for each test."""
+    """Plays adsb.lol (/v2), adsb.fi (/v3), OpenSky and the OpenSky login. Set up again for each test."""
 
     def do_GET(self):
         token = self.headers["Authorization"]
         self.server.requests.append((self.path, token, self.headers["User-Agent"]))
         refused = token is not None and self.server.refuse_tokens
-        self.answer(401 if refused else self.server.status, self.server.body)
+        status = self.server.fi_status if self.path.startswith("/v3") else self.server.status
+        self.answer(401 if refused else status, self.server.body, self.server.retry_after)
 
     def do_POST(self):
         form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -51,8 +52,10 @@ class FakeFeed(BaseHTTPRequestHandler):
         token = {"access_token": f"token{len(self.server.logins)}", "expires_in": self.server.expires_in}
         self.answer(self.server.login_status, json.dumps(token).encode())
 
-    def answer(self, status, body):
+    def answer(self, status, body, retry_after=None):
         self.send_response(status)
+        if retry_after and status >= 400:
+            self.send_header("Retry-After", retry_after)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -65,27 +68,35 @@ class ApiTest(unittest.TestCase):
     def setUp(self):
         self.feed = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeFeed))
         self.feed.requests, self.feed.logins = [], []
-        self.feed.status = self.feed.login_status = 200
+        self.feed.status = self.feed.fi_status = self.feed.login_status = 200
+        self.feed.retry_after = None
         self.feed.body = b'{"ac": []}'
         self.feed.refuse_tokens = False
         self.feed.expires_in = 1800
         base = f"http://127.0.0.1:{self.feed.server_port}"
-        for name, url in {"ADSBLOL_URL": "/v2", "OPENSKY_URL": "/states", "OPENSKY_TOKEN_URL": "/token"}.items():
+        for name, url in {"ADSBLOL_URL": "/v2", "ADSBFI_URL": "/v3", "OPENSKY_URL": "/states", "OPENSKY_TOKEN_URL": "/token"}.items():
             self.patch(config, name, base + url)
         self.use_account("", "")  # never the developer's real one
         self.patch(ai_config, "api_key", lambda: "")
         self.patch(ai_config, "GEMINI_URL", base + "/gemini")
         self.patch(parser, "gemini", gemini.Gemini())
+        self.patch(server, "live_sources", feeds.LiveSources())
         server._cache.clear()
 
         self.clock = 1000.0
         self.patch(server.time, "monotonic", lambda: self.clock)
+        self.sleeps = []
+        self.patch(feeds, "time", mock.Mock(monotonic=lambda: self.clock, sleep=self.sleep))
 
         self.log = io.StringIO()
         redirect = contextlib.redirect_stderr(self.log)
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
         self.api = self.serve(server.RadarServer(("127.0.0.1", 0), server.RadarHandler))
+
+    def sleep(self, seconds):
+        self.sleeps.append(round(seconds, 3))
+        self.clock += seconds
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -360,14 +371,16 @@ class ApiTest(unittest.TestCase):
     # --- Feed failures (FR-LIV-08) ---
 
     def test_rate_limit_is_passed_on_and_not_cached(self):
-        self.feed.status = 429
+        self.feed.status = self.feed.fi_status = 429
         for path in (ADSBLOL, OPENSKY):
             self.assertEqual(self.get(path)[0], 429)
-        self.feed.status = 200
+        self.feed.status = self.feed.fi_status = 200
+        self.assertEqual(self.get(OPENSKY)[0], 200)
+        self.clock += config.ADSB_REST_S[0]
         self.assertEqual(self.get(ADSBLOL)[0], 200)
 
     def test_feed_error_returns_502(self):
-        self.feed.status = 503
+        self.feed.status = self.feed.fi_status = 503
         self.assertEqual(self.get(ADSBLOL)[:2], (502, {"error": "feed returned HTTP 503"}))
 
     def test_reply_that_is_not_json_returns_502(self):
@@ -375,12 +388,105 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.get(ADSBLOL)[0], 502)
 
     def test_no_answer_returns_504(self):
-        self.patch(config, "ADSBLOL_URL", "http://127.0.0.1:9/v2")  # nothing listens here
+        for name in ("ADSBLOL_URL", "ADSBFI_URL"):
+            self.patch(config, name, "http://127.0.0.1:9")  # nothing listens here
         self.assertEqual(self.get(ADSBLOL)[:2], (504, {"error": "feed did not answer"}))
 
     def test_slow_feed_returns_504(self):
         with mock.patch.object(feeds, "urlopen", side_effect=TimeoutError):
             self.assertEqual(self.get(ADSBLOL)[0], 504)
+
+    # --- Failover from adsb.lol to adsb.fi (FR-LIV-11) ---
+
+    def asked(self):
+        """Which sources were asked since the last call, in order."""
+        names = ["adsbfi" if path.startswith("/v3") else "adsblol" for path, _, _ in self.feed.requests]
+        self.feed.requests.clear()
+        return names
+
+    def answered_by(self):
+        status, _, headers = self.get(ADSBLOL)
+        return headers["X-Feed-Source"] if status == 200 else status
+
+    def test_adsblol_comes_first(self):
+        self.assertEqual((self.answered_by(), self.asked()), ("adsblol", ["adsblol"]))
+        self.assertEqual(self.get(OPENSKY)[2]["X-Feed-Source"], "opensky")
+
+    def test_adsbfi_answers_when_adsblol_fails(self):
+        for status in (429, 403, 500, 503):
+            with self.subTest(status):
+                self.feed.status = status
+                self.assertEqual(self.answered_by(), "adsbfi")
+                self.assertEqual(self.feed.requests[-1][0], "/v3/lat/51.4700/lon/-0.4543/dist/63")
+                self.assertEqual(self.asked(), ["adsblol", "adsbfi"])
+                self.clock += config.ADSB_REST_S[0]
+
+    def test_adsbfi_answers_when_adsblol_is_silent(self):
+        self.patch(config, "ADSBLOL_URL", "http://127.0.0.1:9")
+        self.assertEqual(self.answered_by(), "adsbfi")
+        self.clock += 1000
+        real = feeds.urlopen
+        timeouts = []
+
+        def slow(request, timeout):
+            timeouts.append(timeout)
+            if "/v3/" not in request.full_url:
+                raise TimeoutError
+            return real(request, timeout=timeout)
+
+        with mock.patch.object(feeds, "urlopen", slow):
+            self.assertEqual(self.answered_by(), "adsbfi")
+        self.assertEqual(timeouts, [config.ADSB_TIMEOUT_S] * 2)
+
+    def test_both_sources_share_one_cache(self):
+        self.feed.status = 429
+        self.assertEqual([self.answered_by() for _ in range(3)], ["adsbfi"] * 3)
+        self.assertEqual(self.asked(), ["adsblol", "adsbfi"])
+
+    def test_a_failed_source_rests_and_is_then_tried_again(self):
+        for status in (429, 503):
+            with self.subTest(status):
+                self.feed.status = status
+                self.assertEqual((self.answered_by(), self.asked()), ("adsbfi", ["adsblol", "adsbfi"]))
+                self.clock += config.ADSB_REST_S[0] - 1
+                self.assertEqual((self.answered_by(), self.asked()), ("adsbfi", ["adsbfi"]))
+                self.feed.status = 200
+                self.clock += config.ADSBLOL_CACHE_S
+                self.assertEqual((self.answered_by(), self.asked()), ("adsblol", ["adsblol"]))
+                self.clock += config.ADSBLOL_CACHE_S
+
+    def test_retry_after_is_obeyed_up_to_a_limit(self):
+        self.feed.status = 429
+        for header, rest in (("300", 300), ("5", 60), ("86400", 900), ("Wed, 21 Oct 2026 07:28:00 GMT", 60)):
+            with self.subTest(header):
+                self.feed.retry_after = header
+                self.answered_by()
+                self.asked()
+                self.clock += rest - 1
+                self.answered_by()
+                self.assertEqual(self.asked(), ["adsbfi"])
+                self.clock += config.ADSBLOL_CACHE_S
+                self.answered_by()
+                self.assertEqual(self.asked(), ["adsblol", "adsbfi"])
+                self.clock += 1000
+
+    def test_sources_that_refused_are_not_asked_while_they_rest(self):
+        self.feed.status, self.feed.fi_status = 429, 403
+        for _ in range(3):
+            self.assertEqual(self.get(ADSBLOL)[:2], (429, {"error": "feed returned HTTP 429"}))
+        self.assertEqual(self.asked(), ["adsblol", "adsbfi"])
+
+    def test_after_a_lost_connection_both_are_asked_again_at_once(self):
+        self.feed.status = self.feed.fi_status = 503
+        self.get(ADSBLOL)
+        self.feed.status = 200
+        self.assertEqual(self.answered_by(), "adsblol")
+
+    def test_adsbfi_is_asked_at_most_once_per_second(self):
+        self.feed.status = 429
+        for dist in (60, 61, 62):
+            self.get(ADSBLOL.replace("63", str(dist)))
+        self.assertEqual(self.sleeps, [0, 1.1, 1.1])
 
     # --- OpenSky account (FR-LIV-10) ---
 

@@ -85,6 +85,10 @@ def db_path():
 ADSBLOL_URL = "https://api.adsb.lol/v2"
 ADSBLOL_RADIUS_NM = (1, 250)  # FR-LIV-01
 ADSBLOL_CACHE_S = 4
+ADSBFI_URL = "https://opendata.adsb.fi/api/v3"  # FR-LIV-11: asked when adsb.lol fails
+ADSBFI_SPACING_S = 1.1  # its terms allow one request per second; the rest is margin for the network
+ADSB_TIMEOUT_S = 10  # shorter than FEED_TIMEOUT_S, because there are two sources to wait for
+ADSB_REST_S = (60, 900)  # a source that failed is left alone this long; the longest Retry-After obeyed
 OPENSKY_URL = "https://opensky-network.org/api/states/all"
 OPENSKY_CACHE_S = 8
 OPENSKY_TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"
@@ -93,6 +97,12 @@ TOKEN_SPARE_S = 60  # FR-LIV-10: renew a token this long before it expires
 TOKEN_RETRY_S = 300  # after a failed login, stay anonymous this long
 FEED_TIMEOUT_S = 20
 USER_AGENT = "ATC-Radar-Simulator/1.0"
+
+# --- Recorded sample (FR-LIV-12) ---------------------------------------------
+SAMPLE = {"airport": "EGLL", "minutes": 30, "interval_s": 8, "radius_nm": 158}  # 105% of the largest radar range
+SAMPLE_GAP_S = 60  # older positions are left out, as in live mode (FR-LIV-06)
+SAMPLE_DIR = ROOT_DIR / "data" / "recording"  # the replies it is made from
+SAMPLE_FILE = WEB_DIR / "data" / "recorded-egll.json.gz"
 
 # --- Airports (Appendix A) --------------------------------------------------
 # runway_hdg_deg is the main runway, approximate.

@@ -43,6 +43,7 @@ Out of scope: certified safety use, commanding real aircraft, user accounts, clo
 
 - ICAO Doc 4444 (PANS-ATM) for separation minima and phraseology concepts
 - adsb.lol API v2: `https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/{nm}`
+- adsb.fi open data API v3: `https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{nm}`, same format as adsb.lol; terms at `https://github.com/adsbfi/opendata`
 - OpenSky Network REST API: `https://opensky-network.org/api/states/all`
 - Gemini API structured output and models (checked Dec 2026)
 
@@ -94,7 +95,7 @@ The system runs on one laptop: a Python server (standard library only, apart fro
 
 ### 2.5 Assumptions and dependencies
 
-- A-01: adsb.lol and OpenSky stay free and keep their current response formats; parsers isolate each format so a change touches one function.
+- A-01: adsb.lol, adsb.fi and OpenSky stay free and keep their current response formats; parsers isolate each format so a change touches one function.
 - A-02: Free ADS-B coverage over India is sparse (testing in Dec 2026 found 0 aircraft within 66 NM of Delhi, about 155 near London Heathrow). Live demos use EGLL, OMDB or KJFK; Indian airports use simulation and synthetic history.
 - A-03: Gemini model names change over time. The model is a setting (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`, the low-cost stable model listed in Dec 2026), never hard-coded in logic.
 - A-04: The browser’s Web Speech API is available in Chrome and Edge; other browsers fall back to typing.
@@ -106,7 +107,7 @@ Three layers run on one machine: browser pages for the radar and analytics, a Py
 ```mermaid
 flowchart TD
   subgraph Browser
-    R["Radar page: index.html<br/>radar.js draws the scope, sim.js flies traffic<br/>conflict.js predicts and resolves, live.js polls feeds<br/>command.js: typed and spoken commands, safety check"]
+    R["Radar page: index.html<br/>radar.js draws the scope, sim.js flies traffic<br/>conflict.js predicts and resolves, live.js polls feeds<br/>replay.js plays the recorded sample<br/>command.js: typed and spoken commands, safety check"]
     A["Analytics page<br/>analytics.js: hotspot map, charts, heatmap, tables"]
   end
   subgraph Server["server.py, 127.0.0.1:8000"]
@@ -117,7 +118,7 @@ flowchart TD
   R --> L
   R --> C
   A --> N
-  L --> F["adsb.lol / OpenSky<br/>free live ADS-B feeds (outside service)"]
+  L --> F["adsb.lol, adsb.fi, OpenSky<br/>free live ADS-B feeds (outside service)"]
   C --> P["ai/ command parser<br/>normalise, Gemini or rules, guardrails, readback"]
   N --> Q["pipeline/analytics.py<br/>runs analysis/queries.sql, computes findings"]
   K["pipeline/ collector<br/>fetch, clean, store, group encounters"] -->|fetch| F
@@ -142,12 +143,13 @@ atc-radar/
 ├── docs/                  traceability.md, screenshots for the README
 ├── pipeline/
 │   ├── config.py          airports, minima, cleaning limits
-│   ├── feeds.py           fetch + parse adsb.lol / OpenSky, cleaning rules
+│   ├── feeds.py           fetch + parse adsb.lol / adsb.fi / OpenSky, failover, cleaning rules
 │   ├── detect.py          per-snapshot conflicts, encounter grouping
 │   ├── db.py              schema and writes
 │   ├── collector.py       fetch → clean → store → detect loop
 │   ├── analytics.py       runs queries.sql, findings, CLI, CSV/JSON export
-│   └── seed_demo.py       synthetic history
+│   ├── seed_demo.py       synthetic history
+│   └── record_sample.py   makes web/data/recorded-egll.json.gz (FR-LIV-12)
 ├── ai/
 │   ├── config.py          model, timeouts, limits, prompt version
 │   ├── phraseology.py     spoken numbers, telephony, readback text
@@ -158,12 +160,12 @@ atc-radar/
 │   ├── prompts/command_parser.md
 │   └── evals/             commands.jsonl, holdout.jsonl, run.py, report.md
 ├── analysis/queries.sql   every analysis query, named
-├── data/                  atc.db, eval cache (git-ignored)
-├── tests/                 conflict.test.js, command.test.js + Python unittest suites
+├── data/                  atc.db, eval cache, raw recording (git-ignored)
+├── tests/                 conflict.test.js, command.test.js, live.test.js + Python unittest suites
 └── web/
     ├── index.html, analytics.html, style.css, analytics.css
-    ├── data/demo-report.json
-    └── js/                config.js (constants, Appendices A and B), geo.js, sim.js, conflict.js, site.js (public mode), live.js, radar.js, command.js, app.js, analytics.js
+    ├── data/              demo-report.json, recorded-egll.json.gz (section 11.4)
+    └── js/                config.js (constants, Appendices A and B), geo.js, sim.js, conflict.js, site.js (public mode), replay.js, live.js, radar.js, command.js, app.js, analytics.js
 ```
 
 ## 4. Radar display and simulation
@@ -244,20 +246,22 @@ Vertical moves cost least because they are quick, need little airspace and are s
 
 ## 6. Live ADS-B data
 
-Live mode shows real aircraft from two free networks, polled through the local server and moved forward smoothly between polls. Files: `web/js/live.js` (browser) and the proxy routes in `server.py`.
+Live mode shows real aircraft from three free networks, polled through the local server and moved forward smoothly between polls. When no live source answers it replays recorded traffic. Files: `web/js/live.js` and `web/js/replay.js` (browser), the proxy routes in `server.py`, the failover in `pipeline/feeds.py`, and `pipeline/record_sample.py`.
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| FR-LIV-01 | Support two sources, chosen in the UI: adsb.lol (`/v2/lat/{lat}/lon/{lon}/dist/{nm}`, radius at most 250 NM) and OpenSky (`/api/states/all` with a lat/lon bounding box). | Must |
-| FR-LIV-02 | Route requests through the server proxy (`/api/adsblol`, `/api/opensky`) when `GET /api/health` returns `{"ok": true}`; otherwise call the public URL directly. | Must |
-| FR-LIV-03 | Poll adsb.lol every 8 s and OpenSky every 15 s. | Must |
+| FR-LIV-01 | Support these sources, chosen in the UI: “adsb.lol / adsb.fi” (default; radius at most 250 NM, see FR-LIV-11), OpenSky (`/api/states/all` with a lat/lon bounding box) and “Recorded” (FR-LIV-12). | Must |
+| FR-LIV-02 | Route requests through the server proxy (`/api/adsblol`, `/api/opensky`) when `GET /api/health` returns `{"ok": true}`; otherwise call the public URL of adsb.lol or OpenSky directly. | Must |
+| FR-LIV-03 | Poll adsb.lol / adsb.fi every 8 s and OpenSky every 15 s. | Must |
 | FR-LIV-04 | Parse both formats into the common aircraft model (section 11.1), converting OpenSky’s metres, m/s and m/s vertical rate to feet, knots and ft/min. | Must |
-| FR-LIV-05 | Move each report forward by its age (adsb.lol `seen_pos`; OpenSky response time minus `time_position`) so all aircraft describe the same instant. | Should |
+| FR-LIV-05 | Move each report forward by its age (adsb.lol and adsb.fi `seen_pos`; OpenSky response time minus `time_position`) so all aircraft describe the same instant. | Should |
 | FR-LIV-06 | Merge reports by ICAO address, keep 8 trail points, and drop aircraft not seen for 60 s. Dead-reckon positions every frame between polls. | Must |
 | FR-LIV-07 | Show only aircraft within 105% of the selected range. | Should |
-| FR-LIV-08 | Report feed status in the status line: source, aircraft count, last update time, next poll. On HTTP 429 say “rate limit reached, wait a minute or switch source”; on a network or CORS failure tell the user to run `python server.py` and open `http://localhost:8000`. | Must |
-| FR-LIV-09 | Never allow instructions to live aircraft: conflict cards say “advisory only”, the selected-aircraft panel hides command forms, and the command bar (section 9) refuses with a clear message. | Must |
+| FR-LIV-08 | Report feed status in the status line: the source that really answered, aircraft count, last update time, next poll. On HTTP 429 say “rate limit reached, wait a minute or switch source”; on a network or CORS failure tell the user to run `python server.py` and open `http://localhost:8000`. | Must |
+| FR-LIV-09 | Never allow instructions to live or recorded aircraft: conflict cards say “advisory only”, the selected-aircraft panel hides command forms, and the command bar (section 9) refuses with a clear message. | Must |
 | FR-LIV-10 | Support an optional OpenSky account through OAuth2 client credentials read from `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET`; reuse the token until it nearly expires; fall back to anonymous access on failure. | Could |
+| FR-LIV-11 | `/api/adsblol` asks adsb.lol first and adsb.fi when adsb.lol answers 429 or another error, or does not answer within 10 s. Both share one cache. A source that answered 429 or another 4xx is not asked again for 60 s, or for the time in its `Retry-After` header up to 15 min; one that failed otherwise while the other worked rests for 60 s. adsb.fi’s terms are kept: requests at least 1 s apart, personal and non-commercial use, and a credit with a link. The page shows a link to the source in use. | Must |
+| FR-LIV-12 | When the chosen source fails and has given no data for 60 s (at once if it never did), replay a bundled 30-minute recording of London Heathrow in a loop, with positions interpolated between reports. The radar is then centred on Heathrow, whatever airport is chosen. A banner says “Recorded traffic, London Heathrow, <date and time of the recording>”. Polling continues, and the first live answer ends the replay. The source “Recorded” replays it without asking any feed. | Must |
 
 ## 7. Data pipeline, cleaning and storage
 
@@ -382,7 +386,7 @@ Theme: dark radar room, fixed in light and dark OS modes. Background `#061410`, 
 | Method and path | Input | Output |
 | --- | --- | --- |
 | `GET /api/health` | none | `{"ok": true}` |
-| `GET /api/adsblol` | `lat`, `lon`, `dist` (1–250) | upstream JSON, cached 4 s |
+| `GET /api/adsblol` | `lat`, `lon`, `dist` (1–250) | JSON of adsb.lol or adsb.fi (FR-LIV-11), cached 4 s; the header `X-Feed-Source` is `adsblol` or `adsbfi` |
 | `GET /api/opensky` | `lamin`, `lomin`, `lamax`, `lomax` | upstream JSON, cached 8 s |
 | `GET /api/collector` | none | collector status (FR-PIP-08) |
 | `GET /api/analytics/airports` | none | airports with data: code, name, snapshots, first/last ts, synthetic |
@@ -399,12 +403,13 @@ In public mode (section 10.4) four things differ: `/api/adsblol` and `/api/opens
 
 | Service | Used for | Auth | Failure handling |
 | --- | --- | --- | --- |
-| adsb.lol API v2 | live positions (default) | none | status message, retry next poll |
-| OpenSky Network REST | live positions (alternative) | optional OAuth2 client credentials | anonymous fallback; 429 message |
+| adsb.lol API v2 | live positions (default), collector, recorded sample | none | adsb.fi, then the recorded sample; the collector tries again next cycle |
+| adsb.fi open data API v3 | live positions when adsb.lol fails | none | recorded sample, retry next poll |
+| OpenSky Network REST | live positions (alternative) | optional OAuth2 client credentials | anonymous fallback; 429 message; recorded sample |
 | Gemini API (`generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`) | command parsing | `x-goog-api-key` header, server side only | rule-parser fallback (FR-AI-07) |
 | Browser Web Speech API | speech to text, readback voice | none | typing still works |
 
-The server sends a `User-Agent` naming the project, a 20 s timeout to data feeds and 8 s to Gemini.
+The server sends a `User-Agent` naming the project, a 10 s timeout to adsb.lol and adsb.fi in live mode, 20 s to other data feeds and 8 s to Gemini.
 
 ### 10.4 Public mode
 
@@ -444,7 +449,7 @@ One aircraft model is shared by simulation and live data; history lives in four 
 | `tHdg`, `tAlt`, `tGs` | number or null | cleared heading, level and speed |
 | `turnDir` | `left`, `right` or null | forced turn direction (FR-AI-13) |
 | `ground` | boolean | on the ground |
-| `src` | `sim` or `live` | origin |
+| `src` | `sim`, `live` or `recorded` | origin |
 | `trail` | array of {x, y} | recent positions |
 | `type`, `squawk` | string | aircraft type and transponder code (live) |
 
@@ -525,6 +530,18 @@ CREATE INDEX ix_cmd_ts ON command_log(ts);
 
 `reference` is optional and only for altitude: with `change`, `altitude_ft` is the number of feet to climb or descend by. The guardrails turn it into a target, so checked commands do not have this field.
 
+### 11.4 Recorded sample
+
+`web/data/recorded-egll.json.gz` (FR-LIV-12) is gzipped JSON, under 3 MB. `python -m pipeline.record_sample` makes it from one adsb.lol request every 8 s for 30 minutes. It uses adsb.lol because its licence, ODbL 1.0, allows publishing the data with a credit; the file stays under that licence.
+
+```text
+{airport, start, duration_s, source, licence, credit,      start: unix seconds; credit: a sentence with the links
+ aircraft: [{id, cs, type,                                 as in section 11.1
+             t, lat, lon, alt, gs, hdg, vs, ground}]}      one list each, with one entry per report
+```
+
+The eight lists hold whole numbers, and each entry after the first is the difference from the one before. Units: `t` 0.1 s after `start`, `lat` and `lon` 0.0001°, `alt` ft, `gs` kt, `hdg` degrees, `vs` ft/min, `ground` 0 or 1. A report whose position is not newer than the previous one is left out.
+
 ## 12. Non-functional requirements
 
 Each requirement has a measurable target and a way to check it.
@@ -570,7 +587,7 @@ In public mode (section 10.4) anyone on the internet can send anything to the se
 | Hostile text, a made-up traffic list, or direct calls to the API | Section 12.1 unchanged: bounded input, schema, guardrails, no tools. The answer goes only to the sender | A sender can mislead only their own screen |
 | Use up the Gemini quota | Per-client limit, daily budget; after that the rules answer | One determined visitor can use up the day’s budget. Commands then still work, with fewer phrasings |
 | Forge the client address | The address comes from `CF-Connecting-IP`. Render’s edge is reported to refuse requests that bring their own, while it keeps a forged first entry of `X-Forwarded-For`. Render documents neither | Someone with many addresses gets the limits once for each. The daily budget, the shared feeds, the connection cap and the list of airports do not depend on the address |
-| Use the proxy to reach other addresses, or use up the feeds | Only the airports of Appendix A and two fixed feeds; one shared request per airport | Visitors can use up the feeds’ own limits for everyone; the status line says so |
+| Use the proxy to reach other addresses, or use up the feeds | Only the airports of Appendix A and two fixed feeds; one shared request per airport | Visitors can use up the feeds’ own limits for everyone; then the recorded sample is shown (FR-LIV-12) |
 | Keep the server busy | Body limit, socket timeout, connection cap, each report built once | A real flood takes a free server down. It holds nothing worth protecting and comes back clean |
 | Read or change another visitor’s log entries | No route returns the log; an outcome needs the session id | The operator can read the texts until the next restart |
 | Run a script in a visitor’s page | Values are inserted as text (NFR-SEC-05), and the Content-Security-Policy allows only the site’s own scripts | – |
@@ -588,12 +605,13 @@ The project is accepted when all automated tests pass, the LLM evaluation meets 
 | --- | --- | --- |
 | Conflict engine | `node tests/conflict.test.js` | 200 random scenarios (12 background aircraft + 1 injected pair): every injected conflict detected, every suggested resolution keeps the pair separated when flown forward 5 min |
 | Command bar | `node tests/command.test.js` | the pending instruction of FR-AI-16: every kind of gap filled, a new command or other words while one waits, expiry, cancel |
+| Live traffic | `node tests/live.test.js` | replay: decoding, interpolation, the loop; the recorded fallback starts and ends at the right moment, its banner, the “Recorded” source, the source shown |
 | Pipeline | `python -m unittest tests.test_pipeline` | each cleaning rule; unit conversion in both parsers; head-on predicted, vertical separation respected, LOS detected, low traffic ignored; a multi-snapshot conflict becomes one encounter; every SQL query runs; findings agree with tables (every encounter in exactly one cell, traffic shares sum to 100%) |
 | Normaliser | `python -m unittest tests.test_phraseology` | at least 25 phrases: ICAO words, digit-by-digit, grouped numbers, thousand/hundred, FL forms, “8k”, commas in numbers; “correction” |
 | Guardrails | `python -m unittest tests.test_schema` | every rule of FR-AI-09 and FR-AI-10, including unknown callsign, selected-aircraft fallback, climb-below-current, duplicate types, out-of-range values, group instructions, bare flight levels, all-or-nothing rejection |
 | Public mode | `python -m unittest tests.test_public` | each rate limit and its message; forged and missing addresses; the Gemini budget and `AI_ENABLED=0`; only listed airports, one shared request; no address in the database or the log; sessions; security headers; connection cap; recorded data is never deleted; without `PUBLIC` nothing of this applies |
 | Gemini client | `python -m unittest tests.test_gemini` | against a local fake HTTP server: valid JSON parsed; code-fenced JSON extracted; field-name rejection triggers legacy then prompt mode; invalid key not retried; 429 and timeout fall back to rules; key never appears in logs |
-| API | `python -m unittest tests.test_api` | each endpoint’s happy path and 400 cases; command body limits; live-mode refusal |
+| API | `python -m unittest tests.test_api` | each endpoint’s happy path and 400 cases; failover order, rests and request spacing (FR-LIV-11); command body limits; live-mode refusal |
 
 Phases 0, 1 and 10 have no suite here, and the Phase 8 suite covers only the pending instruction: these phases are checked against “Done when” in section 14.2. The API suite grows phase by phase, as the endpoints of Phases 3, 4, 5 and 7 are added.
 
@@ -681,6 +699,7 @@ Finish with a table: requirement ID | file | function, and list anything you cou
 | 9. Evaluation | `ai/evals/commands.jsonl` (80+ cases), `ai/evals/run.py`, `report.md` | section 13.2 | report generated for rules and Gemini; unsafe executions = 0 |
 | 10. Polish | README (run steps, architecture, algorithm, results, viva questions), NFR checks, demo rehearsal | NFR-PER, NFR-USE, NFR-REL | full demo script of section 13.3 passes |
 | 11. Public site | `public.py`, `render.yaml`, `web/js/site.js`, README privacy section | FR-PUB-01 to 11 | public-mode tests pass; both pages work in public mode without browser errors |
+| 12. Live failover and recording | `LiveSources`, `record_sample.py`, `replay.js`, the recorded sample | FR-LIV-11, 12 | `node tests/live.test.js` passes; live mode shows traffic on the public site |
 
 ### 14.3 Working tips
 
@@ -724,7 +743,9 @@ Runway heading is the main runway, approximate. UTC offsets ignore daylight savi
 | Encounter close gap | 60 s | pipeline |
 | Stale position | older than 30 s | cleaning |
 | Valid altitude / speed | −1,500 to 60,000 ft / 0 to 750 kt | cleaning |
-| Poll interval | adsb.lol 8 s, OpenSky 15 s, collector 15 s (min 5) | live, collector |
+| Live failover | 10 s timeout, 60 s rest (up to 15 min if the source asks), adsb.fi requests 1 s apart | live proxy |
+| Recorded sample | EGLL, 158 NM, 30 min, every 8 s; shown after 60 s without live data | live |
+| Poll interval | adsb.lol / adsb.fi 8 s, OpenSky 15 s, collector 15 s (min 5) | live, collector |
 | Command altitude / heading / turn / speed limits | 1,000–45,000 ft / 1–360 / 5–180° / 160–520 kt | guardrails |
 | Ask “to or by” above | 10,000 ft between the current level and a target said without “to” | guardrails |
 | Bare flight level / flight-level wording | 10–450 without a unit / 10,000 ft and above | guardrails, readback, resolutions |
@@ -815,4 +836,5 @@ Changes made from 1 Jan 2027 on, after the original Word version (`SRS.docx`). T
 | Added `LICENSE` and `docs/` (traceability table, README screenshots) | 3.1 |
 | Demo step 4 split into a clear command (source rules) and a loosely worded one (source Gemini), to match the `rules-first` default | 13.3 |
 | Public mode for a free host: requirements, threat model, settings, log column `session`, fallback reason `daily_limit`, tests | 3.1, 10.2, 10.4, 11.2, 12.2, 13.1, 14.2, Appendix B, Appendix D |
+| adsb.fi as second live source, recorded fallback and source “Recorded”, credits on the page, after adsb.lol refused every request from Render’s shared addresses | 1.4, 3, 6, 10.2, 10.3, 11.1, 11.4, 12.2, 13.1, 14.2, Appendix B |
 | Diagrams redrawn in Mermaid; originals remain in `SRS.docx` | 3, 9 |

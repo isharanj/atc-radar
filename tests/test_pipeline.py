@@ -9,6 +9,7 @@ data/atc.db.
 import argparse
 import contextlib
 import csv
+import gzip
 import io
 import json
 import math
@@ -21,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from pipeline import analytics, collector, config, db, detect, feeds, seed_demo
+from pipeline import analytics, collector, config, db, detect, feeds, record_sample, seed_demo
 
 EGLL = config.AIRPORTS["EGLL"]
 VIDP = config.AIRPORTS["VIDP"]
@@ -93,6 +94,43 @@ class ParserTest(unittest.TestCase):
             for payload in (None, [], {}, {"now": 1}, {"ac": []}, {"time": 1}, {"states": []}, {"time": 1, "states": "x"}):
                 with self.subTest(parse=parse.__name__, payload=payload), self.assertRaises(ValueError):
                     parse(payload)
+
+
+class RecordedSampleTest(unittest.TestCase):
+    """FR-LIV-12, SRS 11.4. tests/live.test.js checks how the browser plays the file."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def build(self, *replies):
+        """Build the sample from replies given as (seconds, aircraft)."""
+        for i, (seconds, ac) in enumerate(replies):
+            body = json.dumps({"now": (1_798_790_000 + seconds) * 1000, "ac": ac}).encode()
+            (self.folder / f"{i:04}.json.gz").write_bytes(gzip.compress(body))
+        target = self.folder / "sample.gz"
+        sample = record_sample.build(self.folder, target)
+        self.assertEqual(json.loads(gzip.decompress(target.read_bytes())), json.loads(json.dumps(sample)))
+        return sample
+
+    def test_reports_become_differences(self):
+        first = {"hex": "ABC", "flight": "BAW1 ", "t": "A320", "lat": 51.5, "lon": -0.4, "alt_baro": 9000, "gs": 250.4, "track": 359.8, "baro_rate": 64, "seen_pos": 0.5}
+        second = {**first, "lat": 51.51, "alt_baro": "ground", "gs": 20, "track": None, "seen_pos": 0}
+        sample = self.build((0, [first]), (8, [second]))
+        self.assertEqual((sample["start"], sample["duration_s"], sample["airport"], sample["licence"]), (1_798_790_000, 8, "EGLL", "ODbL-1.0"))
+        self.assertEqual(sample["aircraft"], [{
+            "id": "abc", "cs": "BAW1", "type": "A320", "t": [-5, 85], "lat": [515000, 100], "lon": [-4000, 0], "alt": [9000, -9000],
+            "gs": [250, -230], "hdg": [0, 0], "vs": [64, -64], "ground": [0, 1],
+        }])
+
+    def test_old_repeated_and_damaged_reports_are_left_out(self):
+        plane = {"hex": "abc", "r": "G-ABCD", "lat": 51.5, "lon": -0.4, "alt_baro": 9000, "seen_pos": 0}
+        repeated = {**plane, "seen_pos": 8}  # the position of the first reply again
+        once = {**plane, "hex": "def"}
+        junk = [None, {"hex": "x"}, {**plane, "hex": "old", "seen_pos": 61}, {**plane, "hex": "low", "alt_baro": None}]
+        sample = self.build((0, [plane, once, *junk]), (8, [repeated, *junk]), (16, [plane]))
+        self.assertEqual([(a["id"], a["cs"], a["t"]) for a in sample["aircraft"]], [("abc", "G-ABCD", [0, 160])])
 
 
 class CleaningTest(unittest.TestCase):

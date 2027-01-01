@@ -47,7 +47,7 @@
 
   const settings = loadSettings();
   const world = ATC.sim.createWorld({ rangeNm: settings.range, traffic: settings.traffic });
-  const feed = ATC.live.createFeed();
+  const feed = ATC.live.createFeed({ onSwitch: feedSwitched });
   const radar = ATC.radar.createRadar($("radar"));
   const state = {
     mode: "sim", // "sim" | "live"
@@ -61,6 +61,8 @@
 
   /** Aircraft on the scope: simulated, or real ones moved on to this moment. */
   const aircraft = () => (state.mode === "sim" ? world.aircraft : feed.aircraft());
+  /** The airport in the middle of the scope. Recorded traffic has its own (FR-LIV-12). */
+  const shownAirport = () => (state.mode === "live" && feed.isRecorded() ? C.LIVE.RECORDING.airport : settings.airport);
   const selected = () => aircraft().find((a) => a.id === state.selectedId) || null;
 
   // ---- Conflict engine (FR-CON-05, FR-CON-12) ----------------------------
@@ -381,7 +383,7 @@
       $("sel-gs").textContent = withTarget(`${Math.round(ac.gs)}`, ac.tGs === null ? null : `${Math.round(ac.tGs)}`) + " kt";
       $("sel-hdg").textContent = withTarget(geo.formatHeading(ac.hdg), ac.tHdg === null ? null : geo.formatHeading(ac.tHdg)) + "°";
       $("sel-vs").textContent = `${ac.vs > 0 ? "+" : ""}${Math.round(ac.vs)} ft/min`;
-      $("sel-src").textContent = ac.src === "sim" ? "Simulation" : "Live";
+      $("sel-src").textContent = { sim: "Simulation", live: "Live", recorded: "Recorded" }[ac.src];
       $("sel-forms").hidden = ac.src !== "sim";
     }
 
@@ -393,8 +395,28 @@
     $("status").textContent =
       state.mode === "sim"
         ? `SIMULATION · ${settings.speed}× · ${clock(world.time)}${state.paused ? " · PAUSED" : ""}`
-        : `LIVE · ${feed.status()}`;
+        : feed.status();
     $("status").classList.toggle("problem", state.mode === "live" && feed.hasProblem());
+    const live = state.mode === "live";
+    setText($("banner"), live ? feed.banner() : ""); // FR-LIV-12
+    showCredits(live ? feed.credits() : []);
+  }
+
+  /** Change the text only if it is new, so that screen readers say the banner once. */
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
+  /** FR-LIV-11: name and link the source of the traffic, as its terms ask. */
+  function showCredits(credits) {
+    const el = $("credits");
+    const key = credits.map(([name]) => name).join();
+    if (el.dataset.key === key) return; // a link being clicked or focused must stay
+    el.dataset.key = key;
+    el.hidden = !key;
+    const links = credits.map(([name, address]) => Object.assign(element("a", "", name), { href: address, target: "_blank", rel: "noopener" }));
+    el.replaceChildren("Data: ", ...links.flatMap((link, i) => (i ? [", ", link] : [link])));
   }
 
   // ---- Recorded hotspots (FR-ANA-10) -------------------------------------
@@ -429,14 +451,31 @@
     feed.start({ source: settings.source, airport: C.AIRPORTS[settings.airport], rangeNm: settings.range });
   }
 
+  /** FR-LIV-12: the feed changed by itself between live and recorded traffic. */
+  function feedSwitched(isRecorded) {
+    resetConflicts();
+    select(null);
+    logEvent("mode", isRecorded ? "No live source answers: showing recorded traffic" : "Live traffic is back");
+    runConflictEngine();
+    updatePanel();
+  }
+
+  /** The source "Recorded" has one airport. The chosen one comes back with the next source. */
+  function showAirportField() {
+    const fixed = state.mode === "live" && settings.source === "recorded";
+    $("airport").value = fixed ? C.LIVE.RECORDING.airport : settings.airport;
+    $("airport").disabled = fixed;
+  }
+
   function setSource(source) {
     settings.source = source;
     saveSettings();
+    showAirportField();
     if (state.mode !== "live") return;
     resetConflicts();
     select(null);
     startFeed();
-    logEvent("mode", `Live source ${C.LIVE.SOURCES[source].label}`);
+    logEvent("mode", `Live mode source: ${C.LIVE.SOURCES[source].label}`);
     runConflictEngine();
     updatePanel();
   }
@@ -448,6 +487,7 @@
     select(null);
     for (const id of ["speed", "traffic", "pause", "inject", "auto-resolve"]) $(id).disabled = mode !== "sim";
     $("source-field").hidden = mode !== "live";
+    showAirportField();
     if (mode === "live") startFeed();
     else feed.stop();
     logEvent("mode", mode === "sim" ? "Switched to simulation" : "Switched to live");
@@ -582,13 +622,13 @@
     }
     radar.draw({
       aircraft: aircraft(),
-      code: settings.airport,
-      airport: C.AIRPORTS[settings.airport],
+      code: shownAirport(),
+      airport: C.AIRPORTS[shownAirport()],
       rangeNm: settings.range,
       selectedId: state.selectedId,
       status: conflictStatus(),
       conflicts: state.conflicts,
-      hotspots: state.hotspots,
+      hotspots: shownAirport() === settings.airport ? state.hotspots : { ...state.hotspots, cells: [] },
       sepH: state.sep.h,
       paused: state.mode === "sim" && state.paused,
       now,

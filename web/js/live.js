@@ -5,7 +5,9 @@
  *       its feed's JSON into the same plain reports, in ft, kt and ft/min.
  *   SOURCES                         how to ask each provider for an area.
  *   createFeed()                    polls one source, keeps the aircraft table
- *                                   and moves aircraft between polls.
+ *                                   and moves aircraft between polls. While no
+ *                                   source answers it shows the recorded sample
+ *                                   of replay.js instead (FR-LIV-12).
  *
  * Live aircraft have no clearances (tHdg, tAlt and tGs stay null) and this file
  * has no way to set any: real traffic is never instructed (C-05, FR-LIV-09).
@@ -29,7 +31,7 @@
   const firstNumber = (...values) => values.find(isNumber);
   const text = (value) => (typeof value === "string" ? value.trim() : "");
 
-  /** adsb.lol API v2: {ac: [{hex, flight, lat, lon, alt_baro, ...}]}, already in ft and kt. */
+  /** adsb.lol API v2 and adsb.fi API v3: {ac: [{hex, flight, lat, lon, alt_baro, ...}]}, already in ft and kt. */
   function parseAdsbLol(json) {
     if (!Array.isArray(json?.ac)) throw new TypeError("no aircraft list");
     const reports = [];
@@ -113,8 +115,11 @@
   /** A problem whose message is shown in the status line. */
   class FeedProblem extends Error {}
 
-  /** Create a feed. `now` (ms) can be replaced by a fake clock in tests. */
-  function createFeed({ now = Date.now } = {}) {
+  /**
+   * Create a feed. onSwitch(isRecorded) is called when it changes by itself between
+   * live and recorded traffic. Tests replace `now` (ms) and `load`.
+   */
+  function createFeed({ now = Date.now, onSwitch = () => {}, load = ATC.replay.load } = {}) {
     const table = new Map(); // ICAO address -> {ac, seen}; seen = time of its last position
     let movedAt = 0; // the time every position in the table is for
     let setup = null; // {source, airport, rangeNm}; null while stopped
@@ -124,6 +129,10 @@
     let nextAt = null; // null while a request is running
     let updatedAt = null;
     let problem = "";
+    let used = null; // who sent the latest data, a key of L.CREDITS
+    let replay = null; // the recorded sample, once it has been needed
+    let replayFrom = null; // when its playback started
+    let showsReplay = false;
 
     // -- Aircraft table --
 
@@ -167,8 +176,31 @@
     function aircraft() {
       moveTo(now());
       const limit = setup ? setup.rangeNm * L.SHOW_FRAC : 0;
-      return [...table.values()].map((e) => e.ac).filter((ac) => Math.hypot(ac.x, ac.y) <= limit);
+      const all = showsReplay ? replay.aircraft(playedSeconds()) : [...table.values()].map((e) => e.ac);
+      return all.filter((ac) => Math.hypot(ac.x, ac.y) <= limit);
     }
+
+    // -- Recorded sample (FR-LIV-12) --
+
+    const playedSeconds = () => (now() - replayFrom) / 1000;
+    const isChosen = () => setup?.source === "recorded";
+
+    /** Returns true if the recorded sample is now shown. */
+    async function startReplay() {
+      const mine = setup;
+      try {
+        replay ??= ATC.replay.createReplay(await load());
+      } catch {
+        if (isChosen() && setup === mine) problem = "the recording could not be loaded";
+        return false;
+      }
+      if (setup !== mine) return false; // stopped or changed while it loaded
+      replayFrom ??= now(); // a second failure goes on where the first one stopped
+      return (showsReplay = true);
+    }
+
+    /** After a failed poll: has there been no live data for so long that the radar is empty? */
+    const isBlank = () => !showsReplay && (updatedAt === null || now() - updatedAt >= L.DROP_S * 1000);
 
     // -- Polling --
 
@@ -182,10 +214,10 @@
       }
     }
 
-    /** One request. Returns reports, or throws FeedProblem with a message to show. */
+    /** One request. Returns {reports, used}, or throws FeedProblem with a message to show. */
     async function request({ source, airport }, signal) {
       if (ATC.site?.isPublic) return requestPublic(source, airport, signal);
-      const { parse, query, direct } = SOURCES[source];
+      const { query, direct } = SOURCES[source];
       const wanted = query(airport, askedNm);
       const proxied = await hasProxy();
       const url = proxied ? `/api/${source}?${new URLSearchParams(wanted)}` : direct(wanted);
@@ -199,8 +231,14 @@
       // Our server is running, so starting it is not the cure for these two.
       if (proxied && response.status === 504) throw new FeedProblem("no answer, check the internet connection");
       if (!response.ok) throw new FeedProblem(`feed not working (HTTP ${response.status})`);
+      return read(source, response);
+    }
+
+    /** FR-LIV-11: the proxy names the source that answered. */
+    async function read(source, response) {
+      const sender = response.headers.get("X-Feed-Source");
       try {
-        return parse(await response.json());
+        return { reports: SOURCES[source].parse(await response.json()), used: Object.hasOwn(L.CREDITS, sender) ? sender : source };
       } catch {
         throw new FeedProblem("unexpected reply");
       }
@@ -221,11 +259,7 @@
         throw new FeedProblem(words.startsWith("Too many requests") ? words : RATE_LIMITED);
       }
       if (!response.ok) throw new FeedProblem(`feed not working (HTTP ${response.status})`);
-      try {
-        return SOURCES[source].parse(await response.json());
-      } catch {
-        throw new FeedProblem("unexpected reply");
-      }
+      return read(source, response);
     }
 
     /** FR-LIV-03: ask now, then again one interval after this request started. */
@@ -236,15 +270,22 @@
       askedNm = Math.min(setup.rangeNm * L.SHOW_FRAC, L.MAX_RADIUS_NM);
       nextAt = null;
       try {
-        const reports = await request(setup, mine.signal);
+        const answer = await request(setup, mine.signal);
         if (mine.signal.aborted) return; // replaced by a newer request
-        merge(reports);
+        merge(answer.reports);
+        used = answer.used;
         updatedAt = now();
         problem = "";
+        if (showsReplay) {
+          showsReplay = false; // live traffic is back
+          onSwitch(false);
+        }
       } catch (err) {
         if (mine.signal.aborted) return;
         if (!(err instanceof FeedProblem)) throw err; // a bug, not a feed failure
         problem = err.message; // aircraft already shown fade out after 60 s
+        if (isBlank() && (await startReplay())) onSwitch(true);
+        if (mine.signal.aborted) return;
       }
       nextAt = Math.max(now(), started + L.SOURCES[setup.source].pollMs);
       timer = setTimeout(poll, nextAt - now());
@@ -259,7 +300,9 @@
     function start({ source, airport, rangeNm }) {
       stop();
       setup = { source, airport, rangeNm };
-      poll();
+      if (!isChosen()) return poll();
+      replayFrom = null; // from the beginning
+      startReplay();
     }
 
     function stop() {
@@ -267,31 +310,51 @@
       table.clear();
       setup = null;
       updatedAt = null;
+      nextAt = null;
       problem = "";
+      used = null;
+      showsReplay = false;
     }
 
     /** Ask again at once only if the last request did not reach far enough. */
     function setRange(rangeNm) {
       if (!setup) return;
       setup.rangeNm = rangeNm;
+      if (isChosen()) return; // the file has every range
       if (rangeNm * L.SHOW_FRAC > askedNm) poll();
     }
 
     /** FR-LIV-08: source, problem if any, aircraft count, last update, next poll. */
     function status() {
       if (!setup) return "";
-      const parts = [L.SOURCES[setup.source].label];
+      const parts = [showsReplay || isChosen() ? "RECORDED" : "LIVE"];
+      if (showsReplay) parts.push(`${aircraft().length} aircraft`, `${replay.moment(playedSeconds()).toISOString().slice(11, 19)} UTC`);
+      if (isChosen()) return [...parts, ...(problem ? [problem] : showsReplay ? [] : ["loading"])].join(" · ");
+      parts.push(used ? L.CREDITS[used][0][0] : L.SOURCES[setup.source].label);
       if (problem) parts.push(problem);
-      if (updatedAt !== null) {
+      if (updatedAt !== null && !showsReplay) {
         const count = aircraft().length;
         parts.push(`${count} aircraft`, `updated ${geo.formatClock(new Date(updatedAt))}`);
       }
-      if (nextAt !== null) parts.push(`next poll in ${Math.max(0, Math.ceil((nextAt - now()) / 1000))} s`);
+      if (nextAt !== null) parts.push(`next ${showsReplay ? "live try" : "poll"} in ${Math.max(0, Math.ceil((nextAt - now()) / 1000))} s`);
       else parts.push(updatedAt === null && !problem ? "connecting" : "polling");
       return parts.join(" · ");
     }
 
-    return { start, stop, setRange, aircraft, status, hasProblem: () => problem !== "" };
+    return {
+      start,
+      stop,
+      setRange,
+      aircraft,
+      status,
+      hasProblem: () => problem !== "",
+      /** Is the radar for the recording's airport, not the chosen one? */
+      isRecorded: () => showsReplay || isChosen(),
+      /** FR-LIV-12: the text of the banner, "" while live traffic is shown. */
+      banner: () => (showsReplay ? replay.banner : ""),
+      /** FR-LIV-11: [name, address] of everyone to credit for what is shown. */
+      credits: () => L.CREDITS[showsReplay ? "adsblol" : used] || [],
+    };
   }
 
   ATC.live = { parseAdsbLol, parseOpenSky, createFeed };

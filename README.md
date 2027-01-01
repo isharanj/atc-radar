@@ -9,7 +9,7 @@ It uses only the Python standard library and plain HTML, CSS and JavaScript. The
 
 ![Radar at Delhi with twelve simulated aircraft; two are amber, joined by a dashed line with the time to conflict, and a card suggests two solutions](docs/radar.png)
 
-- **Radar:** simulated traffic around nine airports, or real aircraft from adsb.lol and OpenSky.
+- **Radar:** simulated traffic around nine airports, or real aircraft from adsb.lol, adsb.fi and OpenSky. Without a feed, a 30-minute recording of London Heathrow plays instead.
 - **Conflicts:** pairs that will lose separation in the next 2 to 5 minutes, each with up to two tested solutions.
 - **Commands:** "IndiGo 6516, climb flight level 360 and turn left heading 270", typed or spoken, with a spoken readback.
 - **Analytics:** recorded or synthetic traffic in SQLite, with a dashboard of hotspots, busy hours and risky altitudes.
@@ -38,11 +38,13 @@ Commands work without an API key, through the built-in rules. To let Gemini read
 
 The settings of the public website are under [Public site](#public-site). Without `PUBLIC=1` they do nothing.
 
-**What leaves your computer.** Live mode and recording ask adsb.lol or OpenSky for traffic. With a Gemini key, the text of a command and the simulated traffic go to Google. With Speak, the browser sends the sound to its own speech service (Google's, in Chrome). The pages load two fonts from Google Fonts.
+**What leaves your computer.** Live mode and recording ask adsb.lol, adsb.fi or OpenSky for traffic. With a Gemini key, the text of a command and the simulated traffic go to Google. With Speak, the browser sends the sound to its own speech service (Google's, in Chrome). The pages load two fonts from Google Fonts.
 
 ## Use it
 
 **Radar.** Click an aircraft, or press Tab to reach the radar and use the arrow keys; Escape clears the selection. Green means separated, amber a predicted conflict, red lost separation. "Apply" on a conflict card carries out the suggestion. In Live mode suggestions are advisory and commands are refused.
+
+**Live traffic.** The default source asks adsb.lol first, and adsb.fi when adsb.lol refuses or does not answer. The status line names the one that answered. If no source has given data for a minute, or none at the start, an amber banner says "Recorded traffic, London Heathrow" with its date and time, and the recording plays in a loop. The radar keeps asking and returns to live traffic at the first answer. For a demo without internet, choose Source → Recorded in Live mode.
 
 **Commands.** `/` jumps to the command bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft.
 
@@ -79,6 +81,7 @@ flowchart LR
   subgraph Browser
     SIM["sim.js<br>simulated traffic"] --> APP["app.js"]
     LIVE["live.js<br>live traffic"] --> APP
+    REC["replay.js<br>recorded sample"] --> LIVE
     APP --> CON["conflict.js<br>predict, detect, resolve"]
     APP --> RAD["radar.js<br>canvas"]
     CMD["command.js<br>command bar, voice"] --> APP
@@ -95,7 +98,7 @@ flowchart LR
   CMD --> SRV
   DASH --> SRV
   SRV --> AI --> GEM["Gemini API"]
-  SRV --> FEED["adsb.lol, OpenSky"]
+  SRV --> FEED["adsb.lol, adsb.fi, OpenSky"]
   PIPE --> FEED
   PIPE --> DB
   AI --> DB
@@ -290,6 +293,7 @@ To repeat it: `python -m ai.evals.run --parser both`. Answers are cached in `dat
 ```text
 node tests/conflict.test.js
 node tests/command.test.js
+node tests/live.test.js
 python -m unittest tests.test_pipeline tests.test_phraseology tests.test_schema tests.test_gemini tests.test_api tests.test_public
 ```
 
@@ -305,7 +309,7 @@ They need no network and no key: the feeds and Gemini are replaced by local fake
 - **The default model has not been evaluated on the current prompt** (see above).
 - **Gemini can take several seconds** on the free tier.
 - **Checked on Windows and Linux**, not on macOS.
-- **The public site shares small free limits.** A few visitors can use up the day's live traffic or Gemini requests for everyone. Simulation, rules and dashboard keep working.
+- **The public site shares small free limits.** A few visitors can use up the day's Gemini requests for everyone. Live feeds may refuse the host's address, which other sites share; then the recording plays. Simulation, rules and dashboard keep working.
 
 ## Future work
 
@@ -361,7 +365,7 @@ They need no network and no key: the feeds and Gemini are replaced by local fake
     Some transcripts have more than one right outcome: asking about "Lyman maintain" is as right as guessing "climb and maintain". Exact match stays strict, and the acceptable rate shows how many of the misses matter.
 
 15. **What happens if Gemini or the feed fails?**
-    Commands fall back to the rules within 8 seconds, and the card says why. Live mode keeps trying and shows the problem; aircraft not seen for 60 s disappear.
+    Commands fall back to the rules within 8 seconds, and the card says why. Live mode tries a second feed, then plays a recording under a clear banner, and keeps asking until live traffic is back.
 
 ## Project files
 
@@ -372,4 +376,7 @@ They need no network and no key: the feeds and Gemini are replaced by local fake
 
 ## Licence
 
-[MIT](LICENSE). Live traffic comes from [adsb.lol](https://adsb.lol) and [OpenSky](https://opensky-network.org), which have their own terms of use.
+The code is under the [MIT licence](LICENSE). The traffic data is not:
+
+- **The recording** `web/data/recorded-egll.json.gz` contains information from [adsb.lol](https://adsb.lol), made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The file stays under that licence: pass it on with this credit and the same licence. `python -m pipeline.record_sample` makes a new one.
+- **Live traffic** comes from [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi) and [OpenSky](https://opensky-network.org), each with its own terms. adsb.fi allows personal, non-commercial use only, at most one request per second, and asks for a credit, which the radar shows. Remove it from `LiveSources` in `pipeline/feeds.py` before any commercial use.

@@ -31,7 +31,7 @@ import public
 import server
 from ai import config as ai_config
 from ai import gemini, parser
-from pipeline import config, db, seed_demo
+from pipeline import config, db, feeds, seed_demo
 
 ALICE = "11111111-2222-4333-8444-555555555555"
 BOB = "99999999-2222-4333-8444-555555555555"
@@ -76,8 +76,9 @@ class PublicTest(unittest.TestCase):
         self.fake.gemini_requests, self.fake.gemini_status = 0, 200
         base = f"http://127.0.0.1:{self.fake.server_port}"
         for target, name, value in [
-            (config, "ADSBLOL_URL", base + "/v2"), (config, "OPENSKY_URL", base + "/states"), (ai_config, "GEMINI_URL", base + "/gemini"),
+            (config, "ADSBLOL_URL", base + "/v2"), (config, "ADSBFI_URL", base + "/v3"), (config, "OPENSKY_URL", base + "/states"), (ai_config, "GEMINI_URL", base + "/gemini"),
             (parser, "gemini", gemini.Gemini()), (server, "opensky_login", server.OpenSkyLogin("", "")),
+            (server, "live_sources", feeds.LiveSources()),
         ]:
             self.patch(target, name, value)
         server._cache.clear()
@@ -283,8 +284,8 @@ class PublicTest(unittest.TestCase):
         self.fake.feed_status = 429
         for _ in range(3):
             self.assertEqual(self.fetch("/api/adsblol?airport=EGLL")[0], 429)
-        self.assertEqual(len(self.fake.feed_requests), 1)
-        self.clock += config.ADSBLOL_CACHE_S
+        self.assertEqual(len(self.fake.feed_requests), 2)  # adsb.lol, then adsb.fi (FR-LIV-11)
+        self.clock += config.ADSB_REST_S[0]
         self.fake.feed_status = 200
         self.assertEqual(self.fetch("/api/adsblol?airport=EGLL")[0], 200)
 
@@ -292,6 +293,12 @@ class PublicTest(unittest.TestCase):
         plain = self.fetch("/api/adsblol?airport=EGLL")[1]
         _, body, headers = self.fetch("/api/adsblol?airport=EGLL", **{"Accept-Encoding": "gzip, br"})
         self.assertEqual((headers["Content-Encoding"], gzip.decompress(body)), ("gzip", plain))
+        self.assertEqual(headers["X-Feed-Source"], "adsblol")
+
+    def test_the_recorded_sample_is_served(self):
+        # FR-LIV-12: as a file, without Content-Encoding, because replay.js unpacks it itself.
+        status, body, headers = self.fetch("/data/recorded-egll.json.gz")
+        self.assertEqual((status, body[:2], headers["Content-Encoding"]), (200, b"\x1f\x8b", None))
 
     # --- Privacy (FR-PUB-07) ---
 

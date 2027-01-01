@@ -74,8 +74,16 @@ ATC.config = {
   // Live feeds (SRS 6). Keys of SOURCES are also the proxy routes, /api/<key>.
   LIVE: {
     SOURCES: {
-      adsblol: { label: "adsb.lol", pollMs: 8000, url: "https://api.adsb.lol/v2" }, // FR-LIV-03
+      adsblol: { label: "adsb.lol / adsb.fi", pollMs: 8000, url: "https://api.adsb.lol/v2" }, // FR-LIV-03
       opensky: { label: "OpenSky", pollMs: 15000, url: "https://opensky-network.org/api/states/all" },
+      recorded: { label: "Recorded" }, // FR-LIV-12: asks no feed
+    },
+    RECORDING: { airport: "EGLL", url: "data/recorded-egll.json.gz" }, // made by pipeline/record_sample.py
+    // FR-LIV-11: who is credited, by the source that really answered (X-Feed-Source).
+    CREDITS: {
+      adsblol: [["adsb.lol", "https://adsb.lol/"], ["ODbL 1.0", "https://opendatacommons.org/licenses/odbl/1-0/"]],
+      adsbfi: [["adsb.fi", "https://adsb.fi/"]],
+      opensky: [["OpenSky Network", "https://opensky-network.org/"]],
     },
     MAX_RADIUS_NM: 250, // FR-LIV-01
     SHOW_FRAC: 1.05, // of range, FR-LIV-07

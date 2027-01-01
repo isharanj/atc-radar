@@ -1,11 +1,11 @@
 <!-- docs/traceability.md: where each requirement of SRS.md is implemented and what checks it (Phase 10). -->
 # Traceability
 
-All 110 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every functional requirement and constraint is implemented. Of the quality requirements, NFR-PER-03 has an amended target and NFR-POR-01 has not been checked on macOS.
+All 112 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every functional requirement and constraint is implemented. Of the quality requirements, NFR-PER-03 has an amended target and NFR-POR-01 has not been checked on macOS.
 
 **Browser check** means that no automated test covers it. It was checked with a script that drove headless Chrome, or ran the same JavaScript in Node with a fake feed. That script is not part of this project, so check these by hand after a change; the steps in SRS 13.3 cover the main ones.
 
-28 functional requirements have only a browser check: FR-RAD-01, FR-RAD-02, FR-RAD-03, FR-RAD-04, FR-RAD-05, FR-RAD-06, FR-RAD-07, FR-RAD-08, FR-RAD-10, FR-RAD-11, FR-RAD-12, FR-RAD-13, FR-RAD-14, FR-CON-06, FR-CON-11, FR-CON-12, FR-CON-13, FR-LIV-03, FR-LIV-04, FR-LIV-05, FR-LIV-06, FR-LIV-07, FR-ANA-10, FR-AI-01, FR-AI-02, FR-AI-14, FR-AI-15, FR-PUB-11.
+27 functional requirements have only a browser check: FR-RAD-01, FR-RAD-02, FR-RAD-03, FR-RAD-04, FR-RAD-05, FR-RAD-06, FR-RAD-07, FR-RAD-08, FR-RAD-10, FR-RAD-11, FR-RAD-12, FR-RAD-13, FR-RAD-14, FR-CON-06, FR-CON-11, FR-CON-12, FR-CON-13, FR-LIV-04, FR-LIV-05, FR-LIV-06, FR-LIV-07, FR-ANA-10, FR-AI-01, FR-AI-02, FR-AI-14, FR-AI-15, FR-PUB-11.
 
 ## Constraints (SRS 2.4)
 
@@ -60,14 +60,16 @@ All 110 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every fu
 | --- | --- | --- | --- | --- |
 | FR-LIV-01 | Must | Yes | [web/js/live.js](../web/js/live.js): `SOURCES`; [server.py](../server.py): `get_adsblol`, `get_opensky` | test_api: `test_adsblol_passes_the_feed_json_on`, `test_opensky_passes_the_box_on`; Browser check |
 | FR-LIV-02 | Must | Yes | [web/js/live.js](../web/js/live.js): `hasProxy`, `request` | test_api: `test_health`; Browser check |
-| FR-LIV-03 | Must | Yes | [web/js/live.js](../web/js/live.js): `poll` | Browser check |
+| FR-LIV-03 | Must | Yes | [web/js/live.js](../web/js/live.js): `poll` | live.test.js: “live polls go on behind the recording…”; Browser check |
 | FR-LIV-04 | Must | Yes | [web/js/live.js](../web/js/live.js): `parseAdsbLol`, `parseOpenSky` | Browser check |
 | FR-LIV-05 | Should | Yes | [web/js/live.js](../web/js/live.js): `merge`, `glide` | Browser check |
 | FR-LIV-06 | Must | Yes | [web/js/live.js](../web/js/live.js): `merge`, `moveTo` | Browser check |
 | FR-LIV-07 | Should | Yes | [web/js/live.js](../web/js/live.js): `aircraft` | Browser check |
-| FR-LIV-08 | Must | Yes | [web/js/live.js](../web/js/live.js): `status`, `request` | test_api: `test_rate_limit_is_passed_on_and_not_cached`; Browser check |
+| FR-LIV-08 | Must | Yes | [web/js/live.js](../web/js/live.js): `status`, `request` | live.test.js: “the status line and the credit…”; test_api: `test_rate_limit_is_passed_on_and_not_cached`; Browser check |
 | FR-LIV-09 | Must | Yes | [web/js/app.js](../web/js/app.js): `createFixRow`, `updatePanel`, `submitInstruction`; [web/js/command.js](../web/js/command.js): `refuse`; [ai/parser.py](../ai/parser.py): `refuse_live` | test_api: `test_live_mode_is_refused_and_not_logged`; Browser check |
 | FR-LIV-10 | Could | Yes | [server.py](../server.py): `OpenSkyLogin`, `fetch_opensky` | test_api: `test_token_is_reused_until_it_nearly_expires`, `test_failed_login_falls_back_to_anonymous`, `test_refused_token_falls_back_to_anonymous` |
+| FR-LIV-11 | Must | Yes | [pipeline/feeds.py](../pipeline/feeds.py): `LiveSources`; [server.py](../server.py): `send_feed`; [web/js/live.js](../web/js/live.js): `credits`; [web/js/app.js](../web/js/app.js): `showCredits` | test_api: `test_adsbfi_answers_when_adsblol_fails`, `test_a_failed_source_rests_and_is_then_tried_again`, `test_adsbfi_is_asked_at_most_once_per_second`; live.test.js: “the status line and the credit…”; Browser check |
+| FR-LIV-12 | Must | Yes | [web/js/replay.js](../web/js/replay.js): `createReplay`; [web/js/live.js](../web/js/live.js): `startReplay`, `banner`; [web/js/app.js](../web/js/app.js): `feedSwitched`, `shownAirport`; [pipeline/record_sample.py](../pipeline/record_sample.py): `build` | live.test.js: 15 tests; test_pipeline: `test_reports_become_differences`; Browser check |
 
 ## Data pipeline (SRS 7)
 

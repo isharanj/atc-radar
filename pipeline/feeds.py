@@ -4,6 +4,7 @@ Three steps, used by the collector, the synthetic generator and (the first one)
 the live data proxy in server.py:
 
   request_json()   one HTTP request, with every failure reported as FeedError
+                   (LiveSources: the same for live mode, from adsb.lol or adsb.fi)
   parse_*()        one parser per provider (A-01): JSON -> (time, records)
   clean()          the five data-quality rules (FR-PIP-02), then FR-PIP-03
 
@@ -16,6 +17,7 @@ match the positions table (SRS 11.2).
 import json
 import math
 import re
+import threading
 import time
 from http.client import HTTPException
 from urllib.error import HTTPError
@@ -64,7 +66,67 @@ def request_json(url, *, timeout, data=None, token=None):
 
 
 def adsblol_url(lat, lon, nm):
-    return f"{config.ADSBLOL_URL}/lat/{lat:.4f}/lon/{lon:.4f}/dist/{math.ceil(nm)}"
+    return f"{config.ADSBLOL_URL}{area_path(lat, lon, nm)}"
+
+
+def area_path(lat, lon, nm):
+    return f"/lat/{lat:.4f}/lon/{lon:.4f}/dist/{math.ceil(nm)}"
+
+
+class LiveSources:
+    """FR-LIV-11: adsb.lol, or adsb.fi when adsb.lol fails. Both send the same format."""
+
+    NAMES = ("adsblol", "adsbfi")  # in the order they are asked; also the values of X-Feed-Source
+
+    def __init__(self):
+        self._rests = {}  # name -> (until, the error that started the rest)
+        self._fi_free_at = 0.0  # when adsb.fi may be asked again
+        self._lock = threading.Lock()
+
+    def fetch(self, path):
+        """Return (source name, body). Raises FeedError when neither source answers."""
+        errors, broken = [], []
+        for name in self.NAMES:
+            until, error = self._rests.get(name, (0, None))
+            if time.monotonic() >= until:
+                try:
+                    body = self._ask(name, path)
+                except FeedError as err:
+                    error = err
+                    rest = self._refusal_rest(err)
+                    if rest:
+                        self._rest(name, rest, err)
+                    else:
+                        broken.append((name, err))
+                else:
+                    for other, err in broken:  # so that a silent source does not delay every poll
+                        self._rest(other, config.ADSB_REST_S[0], err)
+                    return name, body
+            errors.append(error)
+        worst = next((err for err in errors if err.status == 429), errors[-1])
+        raise FeedError(worst.status, str(worst))
+
+    def _ask(self, name, path):
+        if name == "adsblol":
+            return request_json(config.ADSBLOL_URL + path, timeout=config.ADSB_TIMEOUT_S)
+        with self._lock:  # take the next free second, then wait for it
+            start = max(time.monotonic(), self._fi_free_at)
+            self._fi_free_at = start + config.ADSBFI_SPACING_S
+        time.sleep(max(0, start - time.monotonic()))
+        return request_json(config.ADSBFI_URL + path, timeout=config.ADSB_TIMEOUT_S)
+
+    def _rest(self, name, seconds, error):
+        self._rests[name] = (time.monotonic() + seconds, error)
+
+    @staticmethod
+    def _refusal_rest(error):
+        """Seconds to leave a source alone that refused (4xx), else 0. Asking on can get the address blocked."""
+        cause = error.__cause__
+        if not (isinstance(cause, HTTPError) and 400 <= cause.code < 500):
+            return 0
+        shortest, longest = config.ADSB_REST_S
+        wanted = cause.headers.get("Retry-After", "")
+        return min(max(shortest, int(wanted)), longest) if wanted.isdecimal() else shortest
 
 
 def fetch_adsblol(airport):
@@ -103,7 +165,7 @@ def text(value):
 
 
 def parse_adsblol(payload):
-    """adsb.lol API v2, already in ft, kt and ft/min. Returns (unix seconds, records)."""
+    """adsb.lol API v2 and adsb.fi API v3, already in ft, kt and ft/min. Returns (unix seconds, records)."""
     now_ms = first_number(payload.get("now")) if isinstance(payload, dict) else None
     if now_ms is None or not isinstance(payload.get("ac"), list):
         raise ValueError("unexpected reply from adsb.lol")

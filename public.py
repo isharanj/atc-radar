@@ -112,8 +112,8 @@ class PublicSite:
         self.slots = threading.BoundedSemaphore(config.CONNECTIONS_MAX)  # FR-PUB-09
         self.ready = False  # becomes true when the demo data is complete
         self._feed_locks = {(s, code): threading.Lock() for s in ("/api/adsblol", "/api/opensky") for code in config.AIRPORTS}
-        self._feed_replies = {}  # (source, airport) -> (body, the same body compressed)
-        self._feed_failures = {}  # (source, airport) -> (until, status, message)
+        self._feed_replies = {}  # (route, airport) -> (source, body, the same body compressed)
+        self._feed_failures = {}  # (route, airport) -> (until, status, message)
         self._reports = {}
         self._report_lock = threading.Lock()
         self._pages = {path: self._public_page(name) for path, name in self.PAGES.items()}
@@ -188,7 +188,7 @@ class PublicSite:
         return conn
 
     def feed(self, source, given, route):
-        """FR-PUB-08: the reply for one airport as (body, compressed body), shared by all visitors.
+        """FR-PUB-08: the reply for one airport as (source, body, compressed body), shared by all visitors.
 
         given is the parsed query of the request; route is the laptop's own function with its cache.
         """
@@ -201,13 +201,13 @@ class PublicSite:
             if time.monotonic() < until:
                 raise FeedError(status, message)
             try:
-                body = route(feed_query(source, code))
+                name, body = route(feed_query(source, code))
             except FeedError as err:
                 seconds = config.ADSBLOL_CACHE_S if source == "/api/adsblol" else config.OPENSKY_CACHE_S
                 self._feed_failures[key] = (time.monotonic() + seconds, err.status, str(err))
                 raise
-            if self._feed_replies.get(key, (None,))[0] is not body:
-                self._feed_replies[key] = (body, gzip.compress(body, 5))  # the host's traffic is limited
+            if self._feed_replies.get(key, (None, None))[1] is not body:
+                self._feed_replies[key] = (name, body, gzip.compress(body, 5))  # the host's traffic is limited
             return self._feed_replies[key]
 
 

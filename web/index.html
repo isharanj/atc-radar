@@ -37,7 +37,11 @@
       <!-- Focusable, so that aircraft can be selected without a mouse (NFR-USE-01) -->
       <canvas id="radar" tabindex="0" role="application" aria-label="Radar scope. Arrow keys select an aircraft, Escape clears the selection."></canvas>
       <p id="radar-said" class="sr-only" role="status"></p>
-      <p id="status" class="status"></p>
+      <div class="messages">
+        <p id="status" class="status"></p>
+        <p id="banner" class="banner" role="status" hidden></p>
+      </div>
+      <p id="credits" class="credits" hidden></p>
       <ul class="legend" aria-label="Aircraft colours">
         <li class="key-green">Separated</li>
         <li class="key-amber">Conflict predicted</li>
@@ -157,6 +161,7 @@
   <script src="js/sim.js"></script>
   <script src="js/radar.js"></script>
   <script src="js/conflict.js"></script>
+  <script src="js/replay.js"></script>
   <script src="js/live.js"></script>
   <script src="js/command.js"></script>
   <script src="js/app.js"></script>
