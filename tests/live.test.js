@@ -41,11 +41,13 @@ async function wait(seconds) {
 // ---- A server that the tests control ----
 
 let server; // {status, source, ac}: what /api/adsblol answers; null = nothing answers at all
+let slowMs = 0; // how long the feed routes take
 let asked; // addresses of the feed requests
 globalThis.fetch = async (url) => {
   if (!server) throw new TypeError("no network");
   if (url === "/api/health") return Response.json({ ok: true });
   asked.push(url);
+  if (slowMs) await new Promise((done) => setTimeout(done, slowMs));
   if (server.status !== 200) return Response.json({ error: "x" }, { status: server.status });
   return Response.json({ ac: server.ac }, { headers: { "X-Feed-Source": server.source } });
 };
@@ -69,6 +71,7 @@ const RECORDING = {
 function setUp(load = async () => RECORDING) {
   now = Date.UTC(2027, 0, 2, 9, 0, 0);
   timers = [];
+  slowMs = 0;
   asked = [];
   const switches = [];
   return { switches, feed: live.createFeed({ now: () => now, onSwitch: (isRecorded) => switches.push(isRecorded), load }) };
@@ -144,6 +147,31 @@ const tests = {
     assert.deepEqual([feed.banner(), feed.isRecorded(), switches, ids(feed)], ["", false, [true, false], ["abc123"]]);
     assert.match(feed.status(), /^LIVE · adsb\.fi · 1 aircraft/);
     assert.equal(feed.hasProblem(), false);
+  },
+
+  "the recording starts while a slow first answer is awaited, which then ends it": async () => {
+    const { feed, switches } = setUp();
+    server = up("adsbfi");
+    slowMs = 20000;
+    await start(feed);
+    await wait(7);
+    assert.deepEqual([feed.banner(), feed.status()], ["", "LIVE · adsb.lol / adsb.fi · connecting"]);
+    await wait(1);
+    assert.deepEqual([feed.banner(), switches, asked.length], [BANNER, [true], 1]);
+    await wait(12);
+    assert.deepEqual([feed.banner(), switches, ids(feed)], ["", [true, false], ["abc123"]]);
+  },
+
+  "a live answer that comes while the recording loads wins": async () => {
+    let finish;
+    const { feed, switches } = setUp(() => new Promise((done) => (finish = done)));
+    server = up("adsblol");
+    slowMs = 10000;
+    await start(feed);
+    await wait(12);
+    finish(RECORDING);
+    await settle();
+    assert.deepEqual([feed.banner(), switches, ids(feed)], ["", [], ["abc123"]]);
   },
 
   "live traffic can fail and come back more than once": async () => {

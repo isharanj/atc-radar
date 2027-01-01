@@ -89,6 +89,7 @@ ATC.config = {
     SHOW_FRAC: 1.05, // of range, FR-LIV-07
     TRAIL_POINTS: 8, // FR-LIV-06
     DROP_S: 60,
+    FIRST_ANSWER_MS: 8000, // FR-LIV-12: then the recording starts, while the request goes on
     HEALTH_TIMEOUT_MS: 3000,
     TIMEOUT_MS: 50000, // longer than the server's own login and feed timeouts together
   },

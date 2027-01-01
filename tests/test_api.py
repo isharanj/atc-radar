@@ -476,6 +476,21 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(self.get(ADSBLOL)[:2], (429, {"error": "feed returned HTTP 429"}))
         self.assertEqual(self.asked(), ["adsblol", "adsbfi"])
 
+    def test_adsbfi_rests_only_briefly_when_busy(self):
+        self.feed.status = self.feed.fi_status = 429
+        for header, rest in ((None, config.ADSBFI_BUSY_REST_S), ("1", config.ADSBFI_BUSY_REST_S), ("30", 30)):
+            with self.subTest(header):
+                self.feed.retry_after = header
+                self.assertEqual(self.get(ADSBLOL)[0], 429)
+                self.asked()
+                self.clock += rest - 1
+                self.get(ADSBLOL)
+                self.assertEqual(self.asked(), [])
+                self.clock += 1
+                self.get(ADSBLOL)
+                self.assertEqual(self.asked(), ["adsbfi"])
+                self.clock += 1000
+
     def test_after_a_lost_connection_both_are_asked_again_at_once(self):
         self.feed.status = self.feed.fi_status = 503
         self.get(ADSBLOL)

@@ -89,6 +89,7 @@ ADSBFI_URL = "https://opendata.adsb.fi/api/v3"  # FR-LIV-11: asked when adsb.lol
 ADSBFI_SPACING_S = 1.1  # its terms allow one request per second; the rest is margin for the network
 ADSB_TIMEOUT_S = 10  # shorter than FEED_TIMEOUT_S, because there are two sources to wait for
 ADSB_REST_S = (60, 900)  # a source that failed is left alone this long; the longest Retry-After obeyed
+ADSBFI_BUSY_REST_S = 7  # after a 429 of adsb.fi, whose limit is per second; just under the 8 s between polls
 OPENSKY_URL = "https://opensky-network.org/api/states/all"
 OPENSKY_CACHE_S = 8
 OPENSKY_TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"

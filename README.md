@@ -44,7 +44,7 @@ The settings of the public website are under [Public site](#public-site). Withou
 
 **Radar.** Click an aircraft, or press Tab to reach the radar and use the arrow keys; Escape clears the selection. Green means separated, amber a predicted conflict, red lost separation. "Apply" on a conflict card carries out the suggestion. In Live mode suggestions are advisory and commands are refused.
 
-**Live traffic.** The default source asks adsb.lol first, and adsb.fi when adsb.lol refuses or does not answer. The status line names the one that answered. If no source has given data for a minute, or none at the start, an amber banner says "Recorded traffic, London Heathrow" with its date and time, and the recording plays in a loop. The radar keeps asking and returns to live traffic at the first answer. For a demo without internet, choose Source → Recorded in Live mode.
+**Live traffic.** The default source asks adsb.lol first, and adsb.fi when adsb.lol refuses or does not answer. The status line names the one that answered. If no source has given data for a minute, or none within 8 seconds at the start, an amber banner says "Recorded traffic, London Heathrow" with its date and time, and the recording plays in a loop. The radar keeps asking and returns to live traffic at the first answer. For a demo without internet, choose Source → Recorded in Live mode.
 
 **Commands.** `/` jumps to the command bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft.
 
@@ -309,7 +309,7 @@ They need no network and no key: the feeds and Gemini are replaced by local fake
 - **The default model has not been evaluated on the current prompt** (see above).
 - **Gemini can take several seconds** on the free tier.
 - **Checked on Windows and Linux**, not on macOS.
-- **The public site shares small free limits.** A few visitors can use up the day's Gemini requests for everyone. Live feeds may refuse the host's address, which other sites share; then the recording plays. Simulation, rules and dashboard keep working.
+- **The public site shares small free limits.** A few visitors can use up the day's Gemini requests for everyone. Live feeds count requests per address, and the host's address is shared with other sites. adsb.lol refused it every time we looked in January 2027, and adsb.fi part of the time; then the recording plays. Simulation, rules and dashboard keep working.
 
 ## Future work
 

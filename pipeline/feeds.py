@@ -93,7 +93,7 @@ class LiveSources:
                     body = self._ask(name, path)
                 except FeedError as err:
                     error = err
-                    rest = self._refusal_rest(err)
+                    rest = self._refusal_rest(name, err)
                     if rest:
                         self._rest(name, rest, err)
                     else:
@@ -119,12 +119,14 @@ class LiveSources:
         self._rests[name] = (time.monotonic() + seconds, error)
 
     @staticmethod
-    def _refusal_rest(error):
+    def _refusal_rest(name, error):
         """Seconds to leave a source alone that refused (4xx), else 0. Asking on can get the address blocked."""
         cause = error.__cause__
         if not (isinstance(cause, HTTPError) and 400 <= cause.code < 500):
             return 0
         shortest, longest = config.ADSB_REST_S
+        if name == "adsbfi" and cause.code == 429:
+            shortest = config.ADSBFI_BUSY_REST_S  # other sites at the same host use up its second
         wanted = cause.headers.get("Retry-After", "")
         return min(max(shortest, int(wanted)), longest) if wanted.isdecimal() else shortest
 

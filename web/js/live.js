@@ -125,6 +125,7 @@
     let setup = null; // {source, airport, rangeNm}; null while stopped
     let controller = null; // cancels the current request
     let timer = 0;
+    let firstTimer = 0; // ends the wait for the first answer
     let askedNm = 0; // radius of the latest request
     let nextAt = null; // null while a request is running
     let updatedAt = null;
@@ -194,13 +195,17 @@
         if (isChosen() && setup === mine) problem = "the recording could not be loaded";
         return false;
       }
-      if (setup !== mine) return false; // stopped or changed while it loaded
+      if (setup !== mine || !isBlank()) return false; // while it loaded: stopped, changed, already shown, or live again
       replayFrom ??= now(); // a second failure goes on where the first one stopped
       return (showsReplay = true);
     }
 
     /** After a failed poll: has there been no live data for so long that the radar is empty? */
     const isBlank = () => !showsReplay && (updatedAt === null || now() - updatedAt >= L.DROP_S * 1000);
+
+    async function replayIfBlank() {
+      if (isBlank() && (await startReplay())) onSwitch(true);
+    }
 
     // -- Polling --
 
@@ -284,7 +289,7 @@
         if (mine.signal.aborted) return;
         if (!(err instanceof FeedProblem)) throw err; // a bug, not a feed failure
         problem = err.message; // aircraft already shown fade out after 60 s
-        if (isBlank() && (await startReplay())) onSwitch(true);
+        await replayIfBlank();
         if (mine.signal.aborted) return;
       }
       nextAt = Math.max(now(), started + L.SOURCES[setup.source].pollMs);
@@ -300,13 +305,17 @@
     function start({ source, airport, rangeNm }) {
       stop();
       setup = { source, airport, rangeNm };
-      if (!isChosen()) return poll();
+      if (!isChosen()) {
+        firstTimer = setTimeout(replayIfBlank, L.FIRST_ANSWER_MS);
+        return poll();
+      }
       replayFrom = null; // from the beginning
       startReplay();
     }
 
     function stop() {
       cancel();
+      clearTimeout(firstTimer);
       table.clear();
       setup = null;
       updatedAt = null;

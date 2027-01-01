@@ -260,8 +260,8 @@ Live mode shows real aircraft from three free networks, polled through the local
 | FR-LIV-08 | Report feed status in the status line: the source that really answered, aircraft count, last update time, next poll. On HTTP 429 say “rate limit reached, wait a minute or switch source”; on a network or CORS failure tell the user to run `python server.py` and open `http://localhost:8000`. | Must |
 | FR-LIV-09 | Never allow instructions to live or recorded aircraft: conflict cards say “advisory only”, the selected-aircraft panel hides command forms, and the command bar (section 9) refuses with a clear message. | Must |
 | FR-LIV-10 | Support an optional OpenSky account through OAuth2 client credentials read from `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET`; reuse the token until it nearly expires; fall back to anonymous access on failure. | Could |
-| FR-LIV-11 | `/api/adsblol` asks adsb.lol first and adsb.fi when adsb.lol answers 429 or another error, or does not answer within 10 s. Both share one cache. A source that answered 429 or another 4xx is not asked again for 60 s, or for the time in its `Retry-After` header up to 15 min; one that failed otherwise while the other worked rests for 60 s. adsb.fi’s terms are kept: requests at least 1 s apart, personal and non-commercial use, and a credit with a link. The page shows a link to the source in use. | Must |
-| FR-LIV-12 | When the chosen source fails and has given no data for 60 s (at once if it never did), replay a bundled 30-minute recording of London Heathrow in a loop, with positions interpolated between reports. The radar is then centred on Heathrow, whatever airport is chosen. A banner says “Recorded traffic, London Heathrow, <date and time of the recording>”. Polling continues, and the first live answer ends the replay. The source “Recorded” replays it without asking any feed. | Must |
+| FR-LIV-11 | `/api/adsblol` asks adsb.lol first and adsb.fi when adsb.lol answers 429 or another error, or does not answer within 10 s. Both share one cache. A source that answered 429 or another 4xx is not asked again for 60 s, or for the time in its `Retry-After` header up to 15 min; after a 429 of adsb.fi, whose limit is per second, 7 s are enough; one that failed otherwise while the other worked rests for 60 s. adsb.fi’s terms are kept: requests at least 1 s apart, personal and non-commercial use, and a credit with a link. The page shows a link to the source in use. | Must |
+| FR-LIV-12 | When the chosen source fails and has given no data for 60 s (at once if it never did, and after 8 s without a first answer), replay a bundled 30-minute recording of London Heathrow in a loop, with positions interpolated between reports. The radar is then centred on Heathrow, whatever airport is chosen. A banner says “Recorded traffic, London Heathrow, <date and time of the recording>”. Polling continues, and the first live answer ends the replay. The source “Recorded” replays it without asking any feed. | Must |
 
 ## 7. Data pipeline, cleaning and storage
 
@@ -743,8 +743,8 @@ Runway heading is the main runway, approximate. UTC offsets ignore daylight savi
 | Encounter close gap | 60 s | pipeline |
 | Stale position | older than 30 s | cleaning |
 | Valid altitude / speed | −1,500 to 60,000 ft / 0 to 750 kt | cleaning |
-| Live failover | 10 s timeout, 60 s rest (up to 15 min if the source asks), adsb.fi requests 1 s apart | live proxy |
-| Recorded sample | EGLL, 158 NM, 30 min, every 8 s; shown after 60 s without live data | live |
+| Live failover | 10 s timeout, 60 s rest (7 s after a 429 of adsb.fi; up to 15 min if the source asks), adsb.fi requests 1 s apart | live proxy |
+| Recorded sample | EGLL, 158 NM, 30 min, every 8 s; shown after 60 s without live data, or 8 s without a first answer | live |
 | Poll interval | adsb.lol / adsb.fi 8 s, OpenSky 15 s, collector 15 s (min 5) | live, collector |
 | Command altitude / heading / turn / speed limits | 1,000–45,000 ft / 1–360 / 5–180° / 160–520 kt | guardrails |
 | Ask “to or by” above | 10,000 ft between the current level and a target said without “to” | guardrails |
