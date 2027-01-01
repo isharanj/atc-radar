@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 3 (live data) complete. Recording, analytics and commands are not built yet.
+**Status:** Phase 4 (data pipeline) complete. Analytics and commands are not built yet.
 
 ## Requirements
 
@@ -24,9 +24,19 @@ Live data needs no account. To use an OpenSky account, also set `OPENSKY_CLIENT_
 
 `python server.py`, then open http://localhost:8000
 
+## Record traffic
+
+- `python server.py --collect EGLL,OMDB` records while the radar runs
+- `python -m pipeline.collector --airports EGLL --minutes 60` records on its own
+- `python -m pipeline.seed_demo --airport VIDP --days 7` writes synthetic demo history
+
+Traffic is stored in `data/atc.db`. In January 2027 adsb.lol allowed 500 requests a day. Each airport uses one per cycle, so the default 15 s lasts about two hours; add `--interval 180` to record one airport all day.
+
 ## Test
 
 `node tests/conflict.test.js`
+
+`python -m unittest tests.test_pipeline`
 
 `python -m unittest tests.test_api`
 

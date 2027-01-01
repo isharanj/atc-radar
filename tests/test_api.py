@@ -3,7 +3,7 @@
 Run with: python -m unittest tests.test_api
 
 Phase 3 covers /api/health and the live data proxy (SRS 10.2, FR-LIV-02,
-FR-LIV-10). A fake feed server on this machine stands in for adsb.lol and
+FR-LIV-10); Phase 4 adds /api/collector (FR-PIP-08). A fake feed server on this machine stands in for adsb.lol and
 OpenSky, so nothing here uses the internet or their request limits.
 """
 
@@ -19,7 +19,8 @@ from urllib.parse import parse_qs
 from urllib.request import urlopen
 
 import server
-from pipeline import config
+from pipeline import config, feeds
+from pipeline.collector import Collector
 
 ADSBLOL = "/api/adsblol?lat=51.47&lon=-0.4543&dist=63"
 OPENSKY = "/api/opensky?lamin=50.42&lomin=-2.14&lamax=52.52&lomax=1.23"
@@ -159,6 +160,13 @@ class ApiTest(unittest.TestCase):
         self.get(ADSBLOL.replace("63", "42"))
         self.assertEqual(len(self.feed.requests), 2)
 
+    def test_collector_status(self):
+        idle = {"running": False, "airports": [], "interval_s": 15, "cycles": 0, "errors": 0, "last": {}}
+        self.assertEqual(self.get("/api/collector")[:2], (200, idle))
+        self.patch(server, "collector", Collector(["EGLL", "OMDB"], interval_s=30))
+        body = self.get("/api/collector")[1]
+        self.assertEqual((body["airports"], body["interval_s"]), (["EGLL", "OMDB"], 30))
+
     # --- Feed failures (FR-LIV-08) ---
 
     def test_rate_limit_is_passed_on_and_not_cached(self):
@@ -181,7 +189,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.get(ADSBLOL)[:2], (504, {"error": "feed did not answer"}))
 
     def test_slow_feed_returns_504(self):
-        with mock.patch.object(server, "urlopen", side_effect=TimeoutError):
+        with mock.patch.object(feeds, "urlopen", side_effect=TimeoutError):
             self.assertEqual(self.get(ADSBLOL)[0], 504)
 
     # --- OpenSky account (FR-LIV-10) ---

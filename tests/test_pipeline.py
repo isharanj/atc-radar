@@ -1,0 +1,495 @@
+"""tests/test_pipeline.py: tests for the data pipeline (SRS 13.1, FR-PIP-01 to 10).
+
+Run with: python -m unittest tests.test_pipeline
+
+Uses temporary databases and made-up feed replies, never the internet or
+data/atc.db. Two items of SRS 13.1 test Phase 5 code (every SQL query runs;
+findings agree with tables) and are skipped until that phase adds them.
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import math
+import random
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from pipeline import collector, config, db, detect, feeds, seed_demo
+
+EGLL = config.AIRPORTS["EGLL"]
+VIDP = config.AIRPORTS["VIDP"]
+NO_DROPS = {"dropped_no_pos": 0, "dropped_stale": 0, "dropped_invalid": 0, "dropped_dup": 0, "dropped_range": 0}
+
+
+def raw(icao24="abc123", x=0.0, y=0.0, **fields):
+    """A good record at a grid position near EGLL, with changes."""
+    lat, lon = feeds.to_latlon(EGLL, x, y)
+    return {"icao24": icao24, "callsign": "TST1", "lat": lat, "lon": lon, "alt_ft": 30_000, "gs_kt": 360, "track": 90,
+            "vs_fpm": 0, "on_ground": False, "type": "A320", "age_s": 0, **fields}
+
+
+def rows_of(*records):
+    return feeds.clean(list(records), EGLL)[0]
+
+
+def conflicts_of(*records):
+    return detect.find_conflicts(rows_of(*records), EGLL)
+
+
+def adsb(icao24, x=0.0, y=0.0, **fields):
+    """The same kind of aircraft as an adsb.lol item."""
+    lat, lon = feeds.to_latlon(EGLL, x, y)
+    return {"hex": icao24, "flight": "TST1  ", "lat": lat, "lon": lon, "alt_baro": 30_000, "gs": 360, "track": 90,
+            "baro_rate": 0, "seen_pos": 0, "t": "A320", **fields}
+
+
+class ParserTest(unittest.TestCase):
+    """Unit conversion and damaged input in both parsers."""
+
+    def test_adsblol_units_are_kept(self):
+        item = adsb("4CA9C1", flight="RYR283T ", alt_baro=9000, gs=305.3, track=97, baro_rate=-192, seen_pos=0.5, lat=51.4, lon=-1.8)
+        ts, records = feeds.parse_adsblol({"now": 1_798_790_299_000, "ac": [item]})
+        self.assertEqual(ts, 1_798_790_299)
+        self.assertEqual(records, [{
+            "icao24": "4ca9c1", "callsign": "RYR283T", "lat": 51.4, "lon": -1.8, "alt_ft": 9000, "gs_kt": 305.3, "track": 97,
+            "vs_fpm": -192, "on_ground": False, "type": "A320", "age_s": 0.5,
+        }])
+
+    def test_adsblol_ground_and_fallback_fields(self):
+        ground = adsb("a", alt_baro="ground")
+        geometric = adsb("b", alt_geom=5000, geom_rate=640)
+        del geometric["alt_baro"], geometric["baro_rate"]
+        _, (g, h) = feeds.parse_adsblol({"now": 1, "ac": [ground, geometric]})
+        self.assertEqual((g["on_ground"], g["alt_ft"]), (True, 0))
+        self.assertEqual((h["on_ground"], h["alt_ft"], h["vs_fpm"]), (False, 5000, 640))
+
+    def test_opensky_units_are_converted(self):
+        state = ["ABC123", "TST1  ", "UK", 990, 999, 1, 51, 1000, False, 100, 90, 5, None, 1, "7000", False, 0]
+        ts, (r,) = feeds.parse_opensky({"time": 1000, "states": [state]})
+        self.assertEqual((ts, r["icao24"], r["callsign"], r["lat"], r["lon"], r["age_s"]), (1000, "abc123", "TST1", 51, 1, 10))
+        self.assertAlmostEqual(r["alt_ft"], 3280.84, 2)  # 1,000 m
+        self.assertAlmostEqual(r["gs_kt"], 194.384, 3)  # 100 m/s
+        self.assertAlmostEqual(r["vs_fpm"], 984.252, 3)  # 5 m/s
+
+    def test_opensky_with_no_aircraft(self):
+        self.assertEqual(feeds.parse_opensky({"time": 5, "states": None}), (5, []))
+
+    def test_damaged_items_are_counted_not_fatal(self):  # NFR-REL-01
+        junk = [None, 7, "x", {}, [], {"hex": 5, "lat": "51", "lon": True, "alt_baro": float("nan")}]
+        for parse, payload in [(feeds.parse_adsblol, {"now": 1, "ac": junk}), (feeds.parse_opensky, {"time": 1, "states": junk})]:
+            with self.subTest(parse.__name__):
+                rows, drops = feeds.clean(parse(payload)[1], EGLL)
+                self.assertEqual((rows, drops), ([], {**NO_DROPS, "dropped_no_pos": len(junk)}))
+
+    def test_wrong_reply_is_an_error(self):
+        for parse in (feeds.parse_adsblol, feeds.parse_opensky):
+            for payload in (None, [], {}, {"now": 1}, {"ac": []}, {"time": 1}, {"states": []}, {"time": 1, "states": "x"}):
+                with self.subTest(parse=parse.__name__, payload=payload), self.assertRaises(ValueError):
+                    parse(payload)
+
+
+class CleaningTest(unittest.TestCase):
+    """FR-PIP-02: each rule, its limits, and the order. FR-PIP-03: kept rows."""
+
+    def check(self, drop, *records, kept=0):
+        rows, drops = feeds.clean(list(records), EGLL)
+        self.assertEqual(len(rows), kept)
+        self.assertEqual(drops, {**NO_DROPS, **drop})
+        return rows
+
+    def test_good_record_is_kept(self):
+        self.check({}, raw(), kept=1)
+
+    def test_rule_1_no_position(self):
+        self.check({"dropped_no_pos": 2}, raw(lat=None), raw(lon=None))
+
+    def test_rule_2_stale(self):
+        self.check({"dropped_stale": 2}, raw("a", age_s=30), raw("b", age_s=30.1), raw("c", age_s=None), kept=1)
+
+    def test_rule_3_invalid(self):
+        bad = [{"alt_ft": -1501}, {"alt_ft": 60_001}, {"gs_kt": 750.1}, {"gs_kt": -1}, {"track": -0.1}, {"track": 360.1}, {"icao24": ""}]
+        for fields in bad:
+            with self.subTest(fields):
+                self.check({"dropped_invalid": 1}, raw(**fields))
+
+    def test_rule_3_limits_and_missing_values_are_allowed(self):
+        for fields in [{"alt_ft": -1500}, {"alt_ft": 60_000}, {"gs_kt": 750}, {"gs_kt": 0}, {"track": 0}, {"track": 360},
+                       {"alt_ft": None}, {"gs_kt": None}, {"track": None}]:
+            with self.subTest(fields):
+                self.check({}, raw(**fields), kept=1)
+
+    def test_rule_4_duplicate_keeps_the_freshest(self):
+        for ages in [(5, 2, 9), (2, 5, 9), (9, 5, 2)]:
+            with self.subTest(ages):
+                (row,) = self.check({"dropped_dup": 2}, *(raw(callsign=f"AGE{a}", age_s=a) for a in ages), kept=1)
+                self.assertEqual(row["callsign"], "AGE2")
+
+    def test_rule_5_range(self):
+        self.check({"dropped_range": 1}, raw("a", x=59.9), raw("b", x=60.1), kept=1)
+
+    def test_a_record_counts_under_the_first_rule_it_breaks(self):
+        everything = {"age_s": 99, "gs_kt": 900, "x": 200}
+        self.check({"dropped_no_pos": 1}, raw(**{**everything, "lat": None}))
+        self.check({"dropped_stale": 1}, raw(**everything))
+        self.check({"dropped_invalid": 1}, raw(**{**everything, "age_s": 0}))
+        # An invalid record must not displace a good one with the same address.
+        self.check({"dropped_invalid": 1}, raw(age_s=9), raw(gs_kt=900), kept=1)
+
+    def test_normalised_row(self):
+        (row,) = rows_of(raw(callsign="baw12k", x=10, y=-5, age_s=10, vs_fpm=600))
+        self.assertEqual((row["callsign"], row["airline"]), ("BAW12K", "BAW"))
+        # 360 kt east for 10 s is 1 NM; 600 ft/min for 10 s is 100 ft.
+        self.assertAlmostEqual(row["x_nm"], 11)
+        self.assertAlmostEqual(row["y_nm"], -5)
+        self.assertAlmostEqual(row["alt_ft"], 30_100)
+        self.assertAlmostEqual(feeds.to_xy(EGLL, row["lat"], row["lon"])[0], 11)
+
+    def test_airline_needs_three_letters_then_a_digit(self):
+        for callsign, airline in [("IGO6516", "IGO"), ("GABCD", None), ("N123AB", None), ("BAWX1", None), ("", None)]:
+            with self.subTest(callsign):
+                self.assertEqual(rows_of(raw(callsign=callsign))[0]["airline"], airline)
+
+
+class DetectTest(unittest.TestCase):
+    """FR-PIP-05. Aircraft fly at 360 kt, 0.1 NM a second."""
+
+    def test_head_on_is_predicted(self):
+        (c,) = conflicts_of(raw("b", x=-10, callsign="LEFT1"), raw("a", x=10, track=270, callsign="RIGHT1"))
+        self.assertEqual((c["kind"], c["ac1"], c["ac2"], c["cs1"], c["cs2"]), ("PREDICTED", "a", "b", "RIGHT1", "LEFT1"))
+        for name, value in {"min_dist_nm": 0, "dalt_ft": 0, "alt_ft": 30_000, "x_nm": 0, "y_nm": 0, "lat": EGLL["lat"], "lon": EGLL["lon"]}.items():
+            self.assertAlmostEqual(c[name], value, 6, name)
+
+    def test_beyond_the_look_ahead_is_ignored(self):
+        # Closing at 0.2 NM/s, they must cover all but 3 NM within 120 s: 27 NM.
+        self.assertEqual(len(conflicts_of(raw("a", x=-13.4), raw("b", x=13.4, track=270))), 1)
+        self.assertEqual(conflicts_of(raw("a", x=-13.6), raw("b", x=13.6, track=270)), [])
+
+    def test_vertical_separation_is_respected(self):
+        self.assertEqual(conflicts_of(raw("a", x=-10), raw("b", x=10, track=270, alt_ft=31_000)), [])
+        self.assertEqual(conflicts_of(raw("a"), raw("b", x=1, alt_ft=31_000)), [])
+
+    def test_climb_into_conflict_is_predicted(self):
+        # They meet after 50 s, in which 2,400 ft/min gains 2,000 ft.
+        (c,) = conflicts_of(raw("a", x=-5, alt_ft=28_000, vs_fpm=2_400), raw("b", x=5, track=270))
+        self.assertEqual(c["kind"], "PREDICTED")
+        self.assertAlmostEqual(c["dalt_ft"], 0, 6)
+        self.assertAlmostEqual(c["alt_ft"], 30_000, 6)
+
+    def test_loss_of_separation(self):
+        (c,) = conflicts_of(raw("a"), raw("b", x=2, alt_ft=30_900))
+        self.assertEqual((c["kind"], c["alt_ft"]), ("LOS", 30_450))
+        self.assertAlmostEqual(c["min_dist_nm"], 2)
+        self.assertAlmostEqual(c["dalt_ft"], 900)
+        self.assertAlmostEqual(c["x_nm"], 1)
+        self.assertEqual(conflicts_of(raw("a"), raw("b", x=3.01)), [])  # same speed: never closer
+
+    def test_diverging_aircraft_are_ignored(self):
+        self.assertEqual(conflicts_of(raw("a", x=-2, track=270), raw("b", x=2)), [])
+
+    def test_low_ground_and_incomplete_traffic_is_ignored(self):
+        self.assertEqual(len(conflicts_of(raw("a", alt_ft=2500), raw("b", alt_ft=2500))), 1)
+        for fields in [{"alt_ft": 2499}, {"on_ground": True}, {"alt_ft": None}, {"gs_kt": None}, {"track": None}]:
+            with self.subTest(fields):
+                self.assertEqual(conflicts_of(raw("a", alt_ft=2500), raw("b", **{"alt_ft": 2500, **fields})), [])
+
+
+class DatabaseTest(unittest.TestCase):
+    """Base class: a temporary database."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "new" / "test.db"
+        self.conn = self.connect()
+
+    def connect(self):
+        conn = db.connect(self.path)
+        self.addCleanup(conn.close)
+        return conn
+
+    def all(self, sql, *values):
+        return [dict(r) for r in self.conn.execute(sql, values)]
+
+    def count(self, table):
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def snapshot(self, tracker, ts, *records, conn=None):
+        conn = conn or self.conn
+        with conn:
+            return collector.record(conn, tracker, "EGLL", source="adsblol", ts=ts, records=list(records), latency_ms=12)
+
+
+class StoreTest(DatabaseTest):
+    """FR-PIP-04, FR-PIP-10 and the schema."""
+
+    def test_schema_matches_the_srs(self):
+        srs = (config.ROOT_DIR / "SRS.md").read_text(encoding="utf-8")
+        wanted = sqlite3.connect(":memory:")
+        self.addCleanup(wanted.close)
+        wanted.executescript(srs[srs.index("CREATE TABLE snapshots"):].split("```")[0])
+        for table in ("snapshots", "positions", "encounters", "command_log"):
+            info = f"PRAGMA table_info({table})"
+            self.assertEqual([tuple(r) for r in self.conn.execute(info)], wanted.execute(info).fetchall())
+        indexes = "SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' ORDER BY name"
+        self.assertEqual([tuple(r) for r in self.conn.execute(indexes)], wanted.execute(indexes).fetchall())
+
+    def test_snapshot_and_positions(self):
+        counts = self.snapshot(
+            detect.EncounterTracker(), 1000, raw("a", callsign="BAW1"), raw("b", x=20, on_ground=True, alt_ft=0), raw("b", age_s=9),
+            raw("c", lat=None), raw("d", age_s=31), raw("e", gs_kt=999), raw("f", x=70),
+        )
+        self.assertEqual(counts, {"raw": 7, "kept": 2, "conflicts": 0})
+        (snap,) = self.all("SELECT * FROM snapshots")
+        self.assertEqual(snap, {
+            "id": 1, "airport": "EGLL", "source": "adsblol", "ts": 1000, "raw_count": 7, "kept_count": 2, "ground_count": 1,
+            **dict.fromkeys(NO_DROPS, 1), "latency_ms": 12, "synthetic": 0,
+        })
+        first, second = self.all("SELECT * FROM positions")
+        self.assertEqual((first["snapshot_id"], first["ts"], first["airport"], first["icao24"], first["airline"]), (1, 1000, "EGLL", "a", "BAW"))
+        self.assertEqual((second["icao24"], second["on_ground"]), ("b", 1))
+
+    def test_a_failed_snapshot_stores_nothing(self):
+        broken = raw("b", x=20, type=["not text"])
+        with self.assertRaises(sqlite3.Error):
+            self.snapshot(detect.EncounterTracker(), 1000, raw("a"), broken)
+        self.assertEqual((self.count("snapshots"), self.count("positions")), (0, 0))
+
+    def test_reading_while_writing(self):  # FR-PIP-10
+        self.assertEqual(self.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        writer = self.connect()
+        with writer:
+            collector.record(writer, detect.EncounterTracker(), "EGLL", source="adsblol", ts=1, records=[raw()])
+            self.assertEqual(self.count("snapshots"), 0)  # no "database is locked"
+        self.assertEqual(self.count("snapshots"), 1)
+
+
+class EncounterTest(DatabaseTest):
+    """FR-PIP-06."""
+
+    def test_several_snapshots_make_one_encounter(self):
+        tracker = detect.EncounterTracker()
+        # Head-on, 0.2 NM/s: predicted at 20 and 17 NM, lost at 2 NM, then past each other.
+        for ts, half in [(0, 10), (15, 8.5), (90, 1), (105, -0.5), (120, -5)]:
+            if ts == 90:  # keep the gap between conflicts short, as a real recording does
+                self.snapshot(tracker, 45, raw("a", x=-5.5), raw("b", x=5.5, track=270))
+            self.snapshot(tracker, ts, raw("a", x=-half), raw("b", x=half, track=270))
+        (e,) = self.all("SELECT * FROM encounters")
+        self.assertEqual((e["kind"], e["first_ts"], e["last_ts"], e["snapshots"], e["open"]), ("LOS", 0, 105, 5, 1))
+        self.assertAlmostEqual(e["min_dist_nm"], 1)  # the closest measured, not the 0 NM forecast
+        self.snapshot(tracker, 164)
+        self.assertEqual(self.all("SELECT open FROM encounters"), [{"open": 1}])
+        self.snapshot(tracker, 165)  # 60 s without a conflict
+        self.assertEqual(self.all("SELECT open, last_ts FROM encounters"), [{"open": 0, "last_ts": 105}])
+
+    def test_prediction_never_replaces_a_loss(self):
+        tracker = detect.EncounterTracker()
+        self.snapshot(tracker, 0, raw("a"), raw("b", x=2))
+        self.snapshot(tracker, 15, raw("a", x=-5), raw("b", x=5, track=270))
+        (e,) = self.all("SELECT * FROM encounters")
+        self.assertEqual((e["kind"], e["snapshots"]), ("LOS", 2))
+        self.assertAlmostEqual(e["min_dist_nm"], 2)
+
+    def test_short_gap_continues_and_long_gap_starts_again(self):
+        for gap, expected in [(60, 1), (61, 2)]:
+            with self.subTest(gap), self.conn:
+                self.conn.execute("DELETE FROM encounters")
+                tracker = detect.EncounterTracker()
+                for ts in (0, gap):
+                    collector.record(self.conn, tracker, "EGLL", source="adsblol", ts=ts, records=[raw("a"), raw("b", x=1)])
+                self.assertEqual(self.count("encounters"), expected)
+                self.assertEqual(len(self.all("SELECT id FROM encounters WHERE open = 1")), 1)
+
+    def test_each_pair_has_its_own_encounter(self):
+        self.snapshot(detect.EncounterTracker(), 0, raw("a"), raw("b", x=1), raw("c", x=2))
+        pairs = self.all("SELECT ac1, ac2 FROM encounters ORDER BY ac1, ac2")
+        self.assertEqual([tuple(p.values()) for p in pairs], [("a", "b"), ("a", "c"), ("b", "c")])
+
+
+class CollectorTest(DatabaseTest):
+    """FR-PIP-01, FR-PIP-06 (restart), FR-PIP-07, FR-PIP-08."""
+
+    def setUp(self):
+        super().setUp()
+        self.replies = []  # one per request: a list of aircraft, or an error to raise
+        self.urls = []
+        self.now_s = 1000
+
+        def request_json(url, **_):
+            self.urls.append(url)
+            reply = self.replies.pop(0)
+            if not self.replies:
+                self.collector._stop.set()  # end after the last planned reply
+            if isinstance(reply, Exception):
+                raise reply
+            self.now_s += 15
+            return json.dumps({"now": self.now_s * 1000, "ac": reply}).encode()
+
+        for target, name, value in [(feeds, "request_json", request_json), (collector.traceback, "print_exc", lambda: None)]:
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_with(self, *replies, airports=("EGLL",)):
+        self.replies = list(replies)
+        self.collector = collector.Collector(airports, interval_s=0, db_path=self.path)
+        self.output = io.StringIO()
+        with contextlib.redirect_stdout(self.output):
+            self.collector.run()
+        return self.collector.status()
+
+    def test_records_each_airport(self):
+        status = self.run_with([adsb("a")], [], airports=["EGLL", "OMDB"])
+        self.assertEqual(self.urls, [feeds.adsblol_url(a["lat"], a["lon"], 60) for a in (EGLL, config.AIRPORTS["OMDB"])])
+        self.assertEqual([r["airport"] for r in self.all("SELECT airport FROM snapshots")], ["EGLL", "OMDB"])
+        self.assertEqual((status["running"], status["airports"], status["cycles"], status["errors"]), (False, ["EGLL", "OMDB"], 1, 0))
+        self.assertEqual(status["last"]["EGLL"], {"ok": True, "ts": 1015, "raw": 1, "kept": 1, "conflicts": 0})
+
+    def test_keeps_running_through_errors(self):
+        status = self.run_with(feeds.FeedError(504, "feed did not answer"), feeds.FeedError(429, "feed returned HTTP 429"), [adsb("a")])
+        self.assertEqual((status["cycles"], status["errors"], self.count("snapshots")), (3, 2, 1))
+        self.assertTrue(status["last"]["EGLL"]["ok"])
+        self.assertIn("feed did not answer", self.output.getvalue())
+
+    def test_error_is_in_the_status(self):
+        last = self.run_with(feeds.FeedError(504, "feed did not answer"))["last"]["EGLL"]
+        self.assertEqual((last["ok"], last["error"]), (False, "feed did not answer"))
+
+    def test_database_error_does_not_lose_the_encounter(self):
+        pair = [adsb("a"), adsb("b", x=1)]
+        # Fails once, after the tracker has taken the snapshot; mock.DEFAULT then calls the real function.
+        outcomes = [sqlite3.OperationalError("database is locked"), mock.DEFAULT]
+        with mock.patch.object(db, "save_encounters", wraps=db.save_encounters, side_effect=outcomes):
+            status = self.run_with(pair, pair)
+        self.assertEqual((status["errors"], self.count("snapshots"), self.count("encounters")), (1, 1, 1))
+
+    def test_restart_closes_open_encounters(self):
+        self.run_with([adsb("a"), adsb("b", x=1)])
+        self.assertEqual(self.all("SELECT open FROM encounters"), [{"open": 1}])
+        self.run_with([])
+        self.assertEqual(self.all("SELECT open FROM encounters"), [{"open": 0}])
+
+    def test_background_thread_stops(self):
+        started = threading.Event()
+        runner = collector.Collector(["EGLL"], interval_s=60, db_path=self.path)
+        with mock.patch.object(feeds, "fetch_adsblol", side_effect=lambda airport: started.set() or (1, [], 1)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runner.start()
+            self.assertTrue(started.wait(5))
+            self.assertTrue(runner.status()["running"])
+            runner.stop()
+        self.assertFalse(runner.status()["running"])
+
+    def test_command_line_values(self):
+        self.assertEqual(collector.airport_codes("egll, OMDB,EGLL"), ["EGLL", "OMDB"])
+        self.assertEqual(collector.interval_seconds("5"), 5)
+        for parse, text in [(collector.airport_codes, "XXXX"), (collector.airport_codes, ""), (collector.interval_seconds, "4")]:
+            with self.subTest(text), self.assertRaises(argparse.ArgumentTypeError):
+                parse(text)
+
+
+class SyntheticTest(DatabaseTest):
+    """FR-PIP-09 and SRS 7.1."""
+
+    END = seed_demo.last_midnight(VIDP, 1_798_800_000)
+
+    def seed(self, conn=None, **options):
+        return seed_demo.seed(conn or self.conn, "VIDP", 1, self.END, **options)
+
+    def flights(self):
+        return seed_demo.Traffic(VIDP, random.Random(1)).flights(self.END - 7 * seed_demo.DAY_S, self.END)
+
+    def test_everything_is_marked_synthetic(self):
+        self.assertEqual(self.seed(), 2880)  # every 30 s for a day
+        for table in ("snapshots", "encounters"):
+            self.assertGreater(self.count(table), 0)
+            self.assertEqual(self.all(f"SELECT DISTINCT synthetic FROM {table}"), [{"synthetic": 1}])
+        self.assertEqual(self.all("SELECT id FROM encounters WHERE open = 1"), [])
+        self.assertEqual(self.all("SELECT p.icao24 FROM positions p LEFT JOIN snapshots s ON s.id = p.snapshot_id WHERE s.id IS NULL"), [])
+
+    def test_same_seed_gives_the_same_data_and_replaces_it(self):
+        def dump():
+            return [[tuple(r) for r in self.conn.execute(f"SELECT * FROM {t}")] for t in ("snapshots", "positions", "encounters")]
+
+        self.snapshot(detect.EncounterTracker(), 5, raw())  # recorded traffic, at another airport
+        with self.conn:
+            self.conn.execute("UPDATE snapshots SET airport = 'VIDP'")  # and now at the same one
+            self.conn.execute("UPDATE positions SET airport = 'VIDP'")
+        self.seed()
+        first = dump()
+        self.seed()
+        self.assertEqual(dump(), first)
+        self.assertEqual(len(self.all("SELECT id FROM snapshots WHERE synthetic = 0")), 1)
+        self.seed(rng_seed=99)
+        self.assertNotEqual(dump(), first)
+
+    def test_imitated_feed_losses(self):
+        self.seed()
+        (s,) = self.all("""SELECT SUM(raw_count) raw, SUM(kept_count) kept, SUM(dropped_no_pos) no_pos, SUM(dropped_stale) stale,
+            SUM(dropped_range) out_of_area, SUM(dropped_invalid + dropped_dup) other FROM snapshots""")
+        self.assertAlmostEqual(s["stale"] / s["raw"], 0.03, delta=0.005)
+        self.assertGreater(s["no_pos"], 0)
+        self.assertGreater(s["out_of_area"], 0)
+        self.assertEqual(s["raw"], s["kept"] + s["no_pos"] + s["stale"] + s["out_of_area"] + s["other"])
+
+    def test_routes(self):
+        merge = feeds.project(0, 0, 280, 15)
+        seen = {"arrival": 0, "departure": 0, "overflight": 0}
+        for f in self.flights():
+            points = [leg[:3] for leg in f.legs]
+            if len(points) == 3:
+                seen["arrival"] += 1
+                self.assertAlmostEqual(math.hypot(*points[0][:2]), 62)
+                self.assertAlmostEqual(math.dist(points[2][:2], merge), 0)
+                self.assertEqual(points[2][2], 4000)
+                self.assertTrue(150 <= f.legs[2][4] <= 170)
+            elif len(points) == 2:
+                seen["departure"] += 1
+                self.assertAlmostEqual(math.hypot(*points[1][:2]), 10)
+                self.assertEqual((points[0], points[1][2]), ((0, 0, 0), 6000))
+                self.assertAlmostEqual(f.legs[0][3], 100)  # runway heading
+                top_ft = points[1][2] + f.legs[1][5] * (f.times[2] - f.times[1]) / 60
+                self.assertTrue(25_000 <= round(top_ft) <= 33_000)
+            else:
+                seen["overflight"] += 1
+                self.assertTrue(30_000 <= points[0][2] <= 38_000)
+        self.assertGreater(min(seen.values()), 500)
+
+    def test_runway_spacing(self):
+        flights = self.flights()
+        merges = sorted(f.times[2] for f in flights if len(f.legs) == 3)
+        takeoffs = sorted(f.start for f in flights if len(f.legs) == 2)
+        for times, least in [(merges, 60), (takeoffs, 45)]:
+            self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), least - 1e-3)
+
+    def test_daily_curve(self):
+        weeks = 20  # enough to average out chance
+        per_hour = [0] * 24
+        for t in seed_demo.Traffic(VIDP, random.Random(1)).demand(self.END - weeks * 7 * seed_demo.DAY_S, self.END, 26):
+            per_hour[int((t + VIDP["utc_offset_s"]) % seed_demo.DAY_S // 3600)] += 1
+        self.assertEqual(per_hour.index(min(per_hour)), 3)
+        for peak in (7, 18):
+            self.assertAlmostEqual(per_hour[peak] / (weeks * 7), 26, delta=1.5)
+
+    def test_history_ends_at_local_midnight(self):
+        self.assertEqual((self.END + VIDP["utc_offset_s"]) % seed_demo.DAY_S, 0)
+
+
+@unittest.skip("Phase 5: needs analysis/queries.sql and pipeline/analytics.py (FR-ANA-01 to 05)")
+class AnalyticsTest(unittest.TestCase):
+    """The rest of the pipeline row in SRS 13.1."""
+
+    def test_every_sql_query_runs(self):
+        pass
+
+    def test_findings_agree_with_tables(self):
+        pass
+
+
+if __name__ == "__main__":
+    unittest.main()

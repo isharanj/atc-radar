@@ -1,64 +1,33 @@
 """server.py: the local web server for the ATC radar.
 
 Serves the files in web/ and the JSON API on http://127.0.0.1:8000.
-Run it from any folder with: python server.py
+Run it from any folder with: python server.py [--collect EGLL,OMDB]
 
 Routes so far (SRS 10.2): static files, GET /api/health, and the live data
 proxy GET /api/adsblol and GET /api/opensky. The proxy exists because the feeds
-do not let a browser page call them directly. Later phases add the analytics
-API, command API and collector thread.
+do not let a browser page call them directly. --collect also records traffic in
+a background thread, reported at GET /api/collector. Later phases add the
+analytics and command APIs.
 
 Uses only the Python standard library (C-02).
 """
 
+import argparse
 import json
-import math
 import os
 import sys
 import threading
 import time
-from http.client import HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
 
 from pipeline import config  # NFR-MNT-02: address and paths come from config
+from pipeline.collector import Collector, airport_codes, interval_seconds
+from pipeline.feeds import FeedError, adsblol_url, request_json
 
 
 # --- Live data proxy (FR-LIV-02, SRS 10.2) -----------------------------------
-
-
-class FeedError(Exception):
-    """A feed request failed. `status` is the HTTP status for the browser."""
-
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
-
-
-def request_json(url, *, timeout, data=None, token=None):
-    """Fetch url and return its body after checking that it is JSON.
-
-    Raises FeedError: 429 when rate limited, 504 when there is no answer, 502
-    for any other bad answer.
-    """
-    request = Request(url, data=data, headers={"User-Agent": config.USER_AGENT})
-    if token:
-        # Unredirected: a redirect to another host must not receive the token.
-        request.add_unredirected_header("Authorization", "Bearer " + token)
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            body = response.read()
-        json.loads(body)  # a Wi-Fi login page can answer 200 with HTML
-    except HTTPError as err:
-        err.close()
-        raise FeedError(429 if err.code == 429 else 502, f"feed returned HTTP {err.code}") from err
-    except (OSError, HTTPException) as err:  # OSError covers DNS, refusal and timeout
-        raise FeedError(504, "feed did not answer") from err
-    except ValueError as err:
-        raise FeedError(502, "feed did not return JSON") from err
-    return body
 
 
 class OpenSkyLogin:
@@ -148,7 +117,7 @@ LON = (-180, 180)
 def get_adsblol(query):
     """GET /api/adsblol (FR-LIV-01): aircraft within dist NM of a point."""
     lat, lon, dist = read_numbers(query, {"lat": LAT, "lon": LON, "dist": config.ADSBLOL_RADIUS_NM})
-    url = f"{config.ADSBLOL_URL}/lat/{lat:.4f}/lon/{lon:.4f}/dist/{math.ceil(dist)}"
+    url = adsblol_url(lat, lon, dist)
     return cached(url, config.ADSBLOL_CACHE_S, lambda u: request_json(u, timeout=config.FEED_TIMEOUT_S))
 
 
@@ -178,6 +147,9 @@ def fetch_opensky(url):
 FEED_ROUTES = {"/api/adsblol": get_adsblol, "/api/opensky": get_opensky}
 
 
+collector = Collector([])  # idle; main() replaces it when --collect is given (FR-PIP-08)
+
+
 # --- HTTP server --------------------------------------------------------------
 
 
@@ -203,6 +175,8 @@ class RadarHandler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/api/health":
             self.send_json({"ok": True})  # SRS 10.2; live.js relies on it (FR-LIV-02)
+        elif url.path == "/api/collector":
+            self.send_json(collector.status())  # FR-PIP-08
         elif url.path in FEED_ROUTES:
             self.send_feed(FEED_ROUTES[url.path], url.query)
         else:
@@ -246,16 +220,26 @@ class RadarServer(ThreadingHTTPServer):
 
 
 def main():
+    global collector
+    parser = argparse.ArgumentParser(description="ATC radar web server")
+    parser.add_argument("--collect", type=airport_codes, metavar="CODES", help="record these airports, e.g. EGLL,OMDB")
+    parser.add_argument("--interval", type=interval_seconds, default=config.COLLECT_INTERVAL_S, help="seconds between recordings")
+    args = parser.parse_args()
     try:
         server = RadarServer((config.HOST, config.PORT), RadarHandler)
     except OSError as err:
         sys.exit(f"Cannot listen on {config.HOST}:{config.PORT}: {err}")
     with server:
         print(f"ATC radar running at http://{config.HOST}:{config.PORT} (Ctrl+C to stop)", flush=True)
+        if args.collect:  # FR-PIP-01
+            collector = Collector(args.collect, interval_s=args.interval)
+            collector.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("Stopped.")
+        finally:
+            collector.stop()
 
 
 if __name__ == "__main__":

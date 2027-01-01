@@ -38,6 +38,15 @@ def env(name):
     return ""
 
 
+# --- Database (SRS 11.2, FR-PIP-10) ------------------------------------------
+DB_TIMEOUT_S = 10  # how long a write waits for another process's write
+
+
+def db_path():
+    """ATC_DB, or data/atc.db (Appendix D). Relative paths start at the project root."""
+    return ROOT_DIR / (env("ATC_DB") or "data/atc.db")
+
+
 # --- Live feed proxy (SRS 6, 10.2 and 10.3) ---------------------------------
 ADSBLOL_URL = "https://api.adsb.lol/v2"
 ADSBLOL_RADIUS_NM = (1, 250)  # FR-LIV-01
@@ -88,3 +97,50 @@ RECORD_RADIUS_NM = 60
 COLLECT_INTERVAL_S = 15
 COLLECT_INTERVAL_MIN_S = 5
 ENCOUNTER_CLOSE_GAP_S = 60
+
+# --- Synthetic traffic (SRS 7.1, used by FR-PIP-09) ---------------------------
+# Where SRS 7.1 gives no number, the value is a plausible one and says "chosen".
+# Pairs are (lowest, highest) unless noted; bearings are degrees from the airport.
+SYNTH = {
+    "seed": 7,  # chosen
+    "step_s": 30,
+    "edge_nm": 62,  # where traffic enters and leaves
+    "max_age_s": 5,  # chosen: age of a normal report
+    "stale_share": 0.03,
+    "stale_age_s": (31, 90),  # chosen
+    "no_position_share": 0.003,  # chosen: "occasional"
+    # Share of the peak rate for each local hour: lowest at 03, peaks at 07 and 18.
+    "hour_share": (
+        0.35, 0.25, 0.18, 0.12, 0.25, 0.55, 0.85, 1.00, 0.95, 0.85, 0.75, 0.70,
+        0.68, 0.70, 0.74, 0.80, 0.88, 0.96, 1.00, 0.95, 0.85, 0.72, 0.60, 0.48,
+    ),
+    "weekday_share": (1.00, 0.95, 0.93, 0.98, 1.05, 0.97, 1.03),  # Monday first
+    "peak_per_hour": {"arrival": 26, "departure": 26, "overflight": 14},
+    "arrival": {
+        "gap_s": (140, 35, 60),  # mean, standard deviation, least; at the merge point
+        "bearings": (30, 120, 210, 300),
+        "bearing_spread": 8,
+        "entry_ft": (15_000, 20_000),  # chosen
+        "merge_nm": 15,
+        "merge_ft": 4_000,
+        "slow_nm": 10,  # chosen: slows down this far before the merge point
+        "speeds_kt": (290, 220),  # chosen: before and after slowing
+        "final_kt": (150, 170),
+    },
+    "departure": {
+        "gap_s": (105, 30, 45),
+        "turn_nm": 10,
+        "turn_ft": 6_000,
+        "exits": (75, 165, 255, 345),  # chosen: between the arrival bearings
+        "exit_ft": (25_000, 33_000),
+        "speeds_kt": (200, 380),  # chosen: before and after the turn
+    },
+    "overflight": {
+        "airways": ((45, 18), (120, -25), (285, 12), (350, -15)),  # chosen: (track, NM right of the airport)
+        "level_ft": (30_000, 38_000),
+        "speed_kt": (430, 490),  # chosen
+    },
+    "indian_airlines": {"IGO": 40, "AIC": 18, "AKJ": 8, "AXB": 6, "SEJ": 6},  # % of all flights
+    "overflight_airlines": ("UAE", "QTR", "ETD", "SIA", "BAW", "DLH", "THY", "AFR"),
+    "types": {"arrival": ("A20N", "A21N", "A320", "B738", "B38M"), "overflight": ("A359", "B77W", "B789", "A388")},
+}
