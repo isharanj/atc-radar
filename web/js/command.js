@@ -1,7 +1,8 @@
 /* web/js/command.js: typed and spoken commands for simulated aircraft (SRS 9.1).
  *
  * One command goes through these steps:
- *   submit()      refuse in live mode, or send the text and the traffic to the server
+ *   submit()      refuse in live mode, or send the text and the traffic to the server;
+ *                 an answer to a question first completes the pending instruction
  *   show()        the result card: what was heard, understood and answered
  *   check()       would it create a new conflict? If so, ask first (FR-AI-12)
  *   execute()     give the clearances to the aircraft and speak the readback
@@ -35,16 +36,37 @@
     return reason ? `rules (${FALLBACK[reason] || reason})` : "rules";
   }
 
-  // ---- Answers to a question (FR-AI-16) -------------------------------------
+  // ---- The pending instruction (FR-AI-16) -----------------------------------
   //
-  // The server asks in fixed words (ai/schema.py). The answer is put where it is
-  // missing in the normalised text, and the whole instruction is sent again, so a
-  // completed command passes the same guardrails as any other.
+  // The server asks in fixed words (ai/schema.py). Each question leaves one gap, and the
+  // next input counts as an answer only if it can fill that gap. The answer is then put
+  // where it is missing in the normalised text, and the whole instruction is sent again,
+  // so a completed command passes the same guardrails as any other.
 
   const VERB = /\b(?:climb|descend|maintain|turn|fly|heading|left|right|reduce|increase|speed)\b/;
-  const LEVEL_VERB = /\b(?:climb|descend|maintain)\b(?: (?:to|at)\b)?(?! (?:to |at )?(?:fl )?\d)/;
+  // With one of these an input is an instruction of its own, even in loose words or misheard.
+  const INSTRUCTION = new RegExp(`${VERB.source}|\\b(?:up|down|get|bring|take|come|drop|lose|gain|slow|descent|flight level|fl ?\\d+|level|knots|degrees|feet)\\b`);
+  const NUMBER_WORD =
+    "(?:\\d[\\d,]*k?|zero|oh|o|one|two|three|tree|four|fower|five|fife|six|seven|eight|nine|niner|ten|eleven|twelve|" +
+    "(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand)";
+  const NUMBER = `${NUMBER_WORD}(?: (?:and )?${NUMBER_WORD})*`;
+  const whole = (pattern) => new RegExp(`^(?:${pattern})$`);
+  const AIRLINE = `(?!(?:to|for|by|at|and|or|then|not|no|yes|correction|${NUMBER_WORD})\\b)[a-z]+`;
+  const AIRCRAFT = whole(`(?:${AIRLINE} ){1,3}${NUMBER}[a-z]{0,2}|6e ?${NUMBER}|[a-z]+\\d+[a-z]*`);
+  /** A callsign and nothing else: "speed 250" is not one, "speed bird 22" is. */
+  const isAircraft = (words) => AIRCRAFT.test(words) && !INSTRUCTION.test(words.replace(/\bspeed bird\b/, "speedbird"));
+  const LEVEL = whole(`(?:to |at )?(flight level |level |fl ?)?(${NUMBER})( feet| ft)?`);
+  const HEADING = whole(`(?:fly )?(?:to )?(?:heading )?(?:to )?(${NUMBER})( degrees?|°)?`);
+  const SPEED = whole(`(?:speed )?(?:to )?(${NUMBER})(?: knots?| kts?)?`);
+  const DEGREES = whole(`(?:by )?(${NUMBER})(?: degrees?|°)?`);
+  const TO_OR_BY = whole(`(?:(to|too|two)|(by|bye|buy))(?: (${NUMBER}))?(?: ?(?:feet|ft))?`); // speech may hear "two" or "buy"
+  const SIDE = /^(?:turn )?(?:to the )?(left|right)$/;
   const YES = /^(?:yes|yeah|ok|okay|confirm|confirmed|affirm|affirmative)$/;
   const NO = /^(?:no|negative|cancel|disregard|never mind)$/;
+
+  /** Lower case, without punctuation, hesitation and "please". The comma in 8,000 stays. */
+  const plain = (said) =>
+    said.toLowerCase().replace(/[.!?]+(?= |$)|,(?!\d)/g, " ").replace(/^ *(?:uh|um|er)\b|\bplease\b/g, " ").replace(/\s+/g, " ").trim();
 
   /** Put `value` after the first match of `place`, or at the end. */
   const insert = (text, place, value) => (place.test(text) ? text.replace(place, (m) => `${m} ${value}`) : `${text} ${value}`);
@@ -57,44 +79,109 @@
     return comma > 0 && !VERB.test(text.slice(comma)) ? text.slice(0, comma) : null;
   }
 
-  /** [question, function (pending text, answer) -> full text, or null if it is not an answer] */
-  const QUESTIONS = [
-    [/is not on the radar\. Which aircraft\?$/, (text, a) => {
-      const rest = VERB.test(a) ? null : dropCallsign(text);
-      return rest && `${a}, ${rest}`;
-    }],
-    [/^Which aircraft\?$/, (text, a) => (VERB.test(a) ? null : `${a}, ${text}`)],
-    [/^Which level\?$/, (text, a) => (VERB.test(a) ? null : insert(text, LEVEL_VERB, a))],
-    [/^Which heading\?$/, (text, a) => {
-      const value = a.replace(/^(?:fly )?heading /, "");
-      if (VERB.test(value)) return null;
-      const words = /degrees?$/.test(value) ? value : `heading ${value}`;
-      const turn = /\bturn (left|right)\b(?: heading\b(?! \d)| \d+\b)?(?! heading)/;
-      if (turn.test(text)) return text.replace(turn, (_, side) => `turn ${side} ${words}`);
-      const fly = /\b(?:fly )?heading\b(?! \d)/;
-      return fly.test(text) ? text.replace(fly, `fly ${words}`) : `${text}, fly ${words}`;
-    }],
-    [/^What speed\?$/, (text, a) => {
-      const value = a.replace(/^speed /, "");
-      return VERB.test(value) ? null : insert(text, /\b(?:speed|(?:reduce|increase)(?! speed))\b(?: (?:to|at)\b)?(?! (?:to |at )?\d)/, value);
-    }],
-    [/^Turn left or right\?$/, (text, a) => {
-      const side = a.match(/^(?:turn )?(?:to the )?(left|right)$/);
-      return side && text.replace(/\bturn\b/, `turn ${side[1]}`);
-    }],
-    [/^What is the instruction\?$/, (text, a) => (VERB.test(a) && a.search(VERB) === 0 ? `${text}, ${a}` : null)],
+  /** "indigo 6516" with "all indigo climb fl 360": the airline is not repeated. */
+  function withAircraft(text, aircraft) {
+    const airline = aircraft.match(/^(?:[a-z]+ )+(?=\d)/);
+    const rest = text.replace(/^all /, "");
+    return `${aircraft}, ${airline && rest.startsWith(airline[0]) ? rest.slice(airline[0].length) : text}`;
+  }
+
+  /** "climb" or "climb fl" with "three four zero". A level in thousands or with its unit is in feet, and is the level to fly to. */
+  function withLevel(text, [, said, number, feet]) {
+    const inFeet = !said && (feet || /thousand|k$|\d,?\d{3}/.test(number));
+    const place = /\b(climb|descend|maintain)\b( and maintain)?( to| at| by)?( fl)?(?! (?:(?:to|at|by|fl|and maintain) )*\d)/;
+    const gap = text.match(place);
+    const value = inFeet ? `${number} feet` : `${said || gap?.[4] ? "fl " : ""}${number}`;
+    if (!gap) return `${text} to ${value}`;
+    const [, verb, maintain = "", word = verb === "maintain" ? "" : " to"] = gap;
+    return text.replace(place, `${verb}${maintain}${word} ${value}`);
+  }
+
+  /** A heading that was heard badly ("heading 09 or 0") is replaced. */
+  function withHeading(text, [, number, degrees]) {
+    const value = degrees ? `${number} degrees` : `heading ${number}`;
+    const heard = "(?: to)?(?: \\d+(?: or \\d+)*(?: degrees)?)?";
+    const turn = new RegExp(`\\bturn (left|right)\\b(?:(?: to| onto)? heading\\b${heard}| \\d+\\b(?! degrees))?`);
+    if (turn.test(text)) return text.replace(turn, (_, side) => `turn ${side} ${value}`);
+    const fly = new RegExp(`\\b(?:fly )?heading\\b${heard}`);
+    return fly.test(text) ? text.replace(fly, `fly ${value}`) : `${text}, fly ${value}`;
+  }
+
+  const SPEED_GAP = /\b(?:speed|(?:reduce|increase)(?! speed))\b(?: (?:to|at)\b)?(?! (?:to |at )?\d)/;
+
+  /** What can be missing: the question, and the pending text filled with an answer, or null if it does not fit. */
+  const GAPS = [
+    { missing: "aircraft", question: /is not on the radar\. Which aircraft\?$/, fill: (text, a) => {
+      const rest = isAircraft(a) && dropCallsign(text);
+      return rest ? `${a}, ${rest}` : null;
+    } },
+    { missing: "aircraft", question: /^Which aircraft\?$/, fill: (text, a) => (isAircraft(a) ? withAircraft(text, a) : null) },
+    // "To 2000 feet, or by 2000 feet?" (FR-AI-09): the missing word goes before the number.
+    { missing: "to or by", question: /^To (\d+) feet, or by \1 feet\?$/, fill: (text, a, question) => {
+      const feet = question.match(/\d+/)[0];
+      const m = a.match(TO_OR_BY);
+      const place = new RegExp(`\\b${feet}\\b(?: feet)?(?!.*\\b${feet}\\b)`); // the last one: a flight number may be the same
+      return m && place.test(text) ? text.replace(place, `${m[1] ? "to" : "by"} ${m[3] || feet} feet`) : null;
+    } },
+    { missing: "level", question: /^Which level\?$/, fill: (text, a) => (LEVEL.test(a) ? withLevel(text, a.match(LEVEL)) : null) },
+    { missing: "heading", question: /^Which heading\?$/, fill: (text, a) => (HEADING.test(a) ? withHeading(text, a.match(HEADING)) : null) },
+    { missing: "speed", question: /^What speed\?$/, fill: (text, a) => (SPEED.test(a) ? insert(text, SPEED_GAP, `${a.match(SPEED)[1]} knots`) : null) },
+    { missing: "degrees", question: /^Turn by how many degrees\?$/, fill: (text, a) =>
+      (DEGREES.test(a) ? insert(text, /\bturn(?: (?:left|right))?\b(?: by)?/, `${a.match(DEGREES)[1]} degrees`) : null) },
+    { missing: "side", question: /^Turn left or right\?$/, fill: (text, a) => (SIDE.test(a) ? text.replace(/\bturn\b/, `turn ${a.match(SIDE)[1]}`) : null) },
+    { missing: "instruction", question: /^What is the instruction\?$/, fill: (text, a) => (a.search(VERB) === 0 ? `${text}, ${a}` : null) },
     // "FL240 would be a descent, not a climb. Confirm?": yes means the other verb (FR-AI-10).
-    [/Confirm\?$/, (text, a) => {
+    { missing: "confirmation", question: /Confirm\?$/, fill: (text, a) => {
       const swapped = text.replace(/\b(climb|descend)\b/, (verb) => (verb === "climb" ? "descend" : "climb"));
       return YES.test(a) && swapped !== text ? swapped : null;
-    }],
+    } },
   ];
 
-  /** The pending instruction completed with an answer, or null if the text is a new command. */
-  function complete(pending, answer) {
-    const words = answer.toLowerCase().replace(/[.,!?]+$/, "").trim();
-    const question = QUESTIONS.find(([pattern]) => pattern.test(pending.question));
-    return (question && question[1](pending.text, words)) || null;
+  /**
+   * Keeps one instruction while its question waits for an answer (FR-AI-16).
+   * States: idle, or pending until it is answered, replaced, dropped or C.PENDING_MS old.
+   * onChange(pending or null, reason) runs on every change.
+   */
+  function createClarifier(onChange) {
+    let pending = null; // {text, question, missing, fill}
+    let timer = null;
+
+    function set(next, reason) {
+      clearTimeout(timer);
+      const changed = pending || next;
+      pending = next;
+      if (next) timer = setTimeout(() => set(null, "expired"), C.PENDING_MS);
+      if (changed) onChange(pending, reason);
+    }
+
+    return {
+      pending: () => pending,
+      clear: (reason) => set(null, reason),
+
+      /** Keep `text` until the question is answered. False if no single answer could complete it. */
+      ask(text, question) {
+        const gap = GAPS.find((g) => g.question.test(question));
+        set(gap ? { text, question, missing: gap.missing, fill: gap.fill } : null, "asked");
+        return Boolean(gap);
+      },
+
+      /**
+       * What to do with an input: {send: text}, or {drop: true} for "no", or {again: true}
+       * if it is neither an answer nor an instruction. Only then the question stays.
+       */
+      receive(said) {
+        if (!pending) return { send: said };
+        const words = plain(said);
+        if (NO.test(words)) {
+          set(null, "dropped");
+          return { drop: true };
+        }
+        const filled = pending.fill(pending.text, words, pending.question);
+        if (!filled && !INSTRUCTION.test(words)) return { again: true };
+        set(null, filled ? "answered" : "replaced");
+        return { send: filled && filled.length <= C.TEXT_MAX ? filled : said, answered: Boolean(filled) };
+      },
+    };
   }
 
   // ---- Spoken readback (FR-AI-15) ----------------------------------------------
@@ -148,10 +235,14 @@
     let draft = "";
     let busy = false;
     let traffic = 0; // goes up when the traffic is replaced, so late answers are dropped
-    let pending = null; // {question, text}: an instruction waiting for an answer
     let warned = null; // {id, answer, aircraftId}: waiting for Execute anyway or Cancel
 
     const hint = (text) => ($("command-hint").textContent = text);
+    const clarifier = createClarifier((pending, reason) => {
+      $("command-pending").hidden = !pending;
+      $("pending-question").textContent = pending ? `Answering: ${pending.question}` : "";
+      if (reason === "expired" && !busy) hint("The question was dropped: no answer came in time.");
+    });
     const logLine = (text) => app.logEvent("instruction", text);
 
     // ---- Server ----
@@ -232,7 +323,7 @@
     }
 
     function refuse(text) {
-      pending = null;
+      clarifier.clear("live");
       hint("");
       show({ status: "rejected", main: LIVE_REFUSAL, text });
       app.logEvent("mode", "Command refused: live aircraft");
@@ -250,13 +341,9 @@
       remember(typed);
       input.value = "";
 
-      if (pending && NO.test(typed.toLowerCase().replace(/[.!]$/, ""))) {
-        pending = null;
-        return hint("Instruction dropped.");
-      }
-      const completed = pending && complete(pending, typed);
-      const text = completed && completed.length <= C.TEXT_MAX ? completed : typed;
-      pending = null;
+      const { send: text, drop } = clarifier.receive(typed); // FR-AI-16
+      if (drop) return hint("Instruction dropped.");
+      if (!text) return hint("That does not answer the question. Answer it, give a new command, or press Cancel.");
 
       const sentTraffic = traffic;
       const ids = new Map(app.aircraft().map((a) => [a.cs, a.id]));
@@ -287,11 +374,10 @@
     function ask(answer) {
       sendOutcome(answer.id, false, false);
       logLine(`Not run: ${answer.clarification || answer.issues[0]}`);
-      if (answer.status !== "clarify" || !QUESTIONS.some(([pattern]) => pattern.test(answer.clarification))) return;
+      if (answer.status !== "clarify") return;
       // Name the selected aircraft, so that selecting another one does not redirect the instruction.
       const text = answer.assumed_selected ? `${answer.callsign}, ${answer.normalized}` : answer.normalized;
-      pending = { question: answer.clarification, text };
-      hint("Answer the question, or give a new command. “Cancel” drops it.");
+      if (clarifier.ask(text, answer.clarification)) hint("Answer the question, or give a new command.");
     }
 
     // ---- Safety check and execution (FR-AI-12, FR-AI-13) ----
@@ -453,6 +539,20 @@
       e.preventDefault();
       submit(input.value);
     });
+    const dropPending = () => {
+      clarifier.clear("cancelled");
+      hint("Instruction dropped.");
+    };
+    $("pending-cancel").addEventListener("click", () => {
+      dropPending();
+      input.focus();
+    });
+    // While a question is open, Escape only drops it. The next one deselects the aircraft (app.js).
+    addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !clarifier.pending()) return;
+      e.stopImmediatePropagation();
+      dropPending();
+    }, { capture: true });
     $("warning-execute").addEventListener("click", () => settleWarning(true));
     $("warning-cancel").addEventListener("click", () => settleWarning(false));
 
@@ -482,12 +582,12 @@
       /** The traffic was replaced or its mode changed: nothing said before may run now. */
       reset() {
         traffic++;
-        pending = null;
+        clarifier.clear("reset");
         stopListening();
         settleWarning(false);
       },
     };
   }
 
-  ATC.command = { createCommandBar, complete, spokenForm, sourceLabel, toInstruction, stillFits };
+  ATC.command = { createCommandBar, createClarifier, spokenForm, sourceLabel, toInstruction, stillFits };
 })();

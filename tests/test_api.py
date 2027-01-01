@@ -250,7 +250,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((status, body), (200, {
             "id": 1, "status": "ok", "callsign": "IGO6516", "commands": commands,
             "readback": "IFLY 6516, climb flight level 360", "issues": [], "clarification": None, "assumed_selected": False,
-            "source": "rules", "fallback_reason": "no_key", "model": None, "prompt_version": None, "normalized": "indigo 6516, climb fl 360",
+            "source": "rules", "fallback_reason": None, "model": None, "prompt_version": None, "normalized": "indigo 6516, climb fl 360",
         }))
         row = self.log_rows()[0]
         self.assertGreater(row.pop("ts"), 1_700_000_000)
@@ -258,7 +258,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(row, {
             "id": 1, "text": "IndiGo six five one six, climb flight level tree six zero", "normalized": "indigo 6516, climb fl 360",
             "source": "rules", "model": None, "prompt_version": None, "output_mode": None, "status": "ok", "callsign": "IGO6516",
-            "readback": "IFLY 6516, climb flight level 360", "issues": "[]", "latency_ms": latency, "fallback_reason": "no_key",
+            "readback": "IFLY 6516, climb flight level 360", "issues": "[]", "latency_ms": latency, "fallback_reason": None,
             "executed": 0, "safety_warning": 0,
         })
 

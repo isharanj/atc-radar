@@ -253,6 +253,10 @@ class RadarHandler(SimpleHTTPRequestHandler):
         if route:
             self.answer(lambda: route(self.read_json()))
         else:
+            # Closing with the body unread makes Windows reset the connection, which can overtake the answer.
+            length = self.headers.get("Content-Length", "")
+            if length.isdecimal():
+                self.rfile.read(min(int(length), ai_config.BODY_DISCARD_BYTES))
             self.send_json({"error": "not found"}, 404)
 
     def read_json(self):

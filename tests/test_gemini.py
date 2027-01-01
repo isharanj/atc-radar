@@ -177,7 +177,7 @@ class GeminiTest(unittest.TestCase):
         aircraft = [{"cs": cs, "alt": int(alt)} for cs, alt in rows]
         self.assertGreaterEqual(len(examples), 8)
         outcomes = [parser.schema.validate(json.loads(out), parser.normalise(said), aircraft)["status"] for said, out in examples]
-        self.assertEqual(outcomes, ["ok"] * 6 + ["clarify"] * 2 + ["rejected"] + ["clarify"] * 2 + ["rejected"])
+        self.assertEqual(outcomes, ["ok"] * 7 + ["clarify"] * 3 + ["rejected"] + ["clarify"] * 2 + ["rejected"])
 
     def test_prompt_examples_give_fields_in_alphabetical_order(self):
         """In responseFormat mode the real API drops altitude_ft if verb comes before it (seen on 1 Jan 2027)."""
@@ -241,7 +241,8 @@ class GeminiTest(unittest.TestCase):
             (None, TEXT, ("ok", "IGO6516")),
             ("UAE511", TEXT, ("ok", "IGO6516")),
             (None, "speedbird 99 climb fl 360", ("clarify", None)),  # not the selected aircraft
-            ("IGO6516", "indigo 651 climb fl 360", ("ok", "IGO6516")),  # the model may correct a misheard one
+            ("IGO6516", "indigo 651 climb fl 360", ("clarify", None)),  # the model may not correct a flight number
+            ("IGO6516", "in the go 6516 climb fl 360", ("ok", "IGO6516")),  # but it may correct the airline
             (None, "climb fl 360", ("ok", "UAE511")),
         ]:
             with self.subTest(text=text, callsign=callsign):

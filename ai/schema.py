@@ -19,7 +19,7 @@ import re
 from ai import config
 from ai.phraseology import ALIAS_PATTERN, find_callsigns, readback, to_callsign, without_callsigns
 
-# --- Parse schema, sent to Gemini in Phase 7 (SRS 11.3) ----------------------------
+# --- Parse schema, sent to Gemini (SRS 11.3) ----------------------------
 
 PARSE_SCHEMA = {
     "type": "object",
@@ -33,6 +33,7 @@ PARSE_SCHEMA = {
                     "type": {"type": "string", "enum": ["altitude", "heading", "turn_by", "speed"]},
                     "verb": {"type": "string", "enum": ["climb", "descend", "maintain"]},
                     "altitude_ft": {"type": "integer"},
+                    "reference": {"type": "string", "enum": ["target", "change"]},
                     "heading_deg": {"type": "integer"},
                     "turn": {"type": "string", "enum": ["left", "right"]},
                     "degrees": {"type": "integer"},
@@ -48,7 +49,7 @@ PARSE_SCHEMA = {
 
 # The fields each command type may carry besides "type".
 FIELDS = {
-    "altitude": ("verb", "altitude_ft"),
+    "altitude": ("verb", "altitude_ft", "reference"),
     "heading": ("heading_deg", "turn"),
     "turn_by": ("degrees", "turn"),
     "speed": ("speed_kt",),
@@ -97,9 +98,12 @@ _MANY = r"aircrafts?|airplanes?|aeroplanes?|planes?|jets?|traffic|flights?|stati
 GROUP = re.compile(
     r"\b(?:everyone|everybody|everything)\b"
     rf"|\b(?:all|both|each|every)\b(?: \w+){{0,3}}? (?:{_MANY})\b"  # all aircraft, all the indigo flights
-    rf"|\b(?:all|both|each|every)\b(?: the)? (?:{ALIAS_PATTERN})s?\b(?! ?\d)"  # all indigo
+    rf"|\b(?:both|each|every|all the)\b (?:{ALIAS_PATTERN})s?\b(?! ?\d)"  # every indigo
+    rf"|\ball (?:{ALIAS_PATTERN})s\b(?! ?\d)"  # all indigos
     r"|(?<!of )\ball (?:climb|descend|maintain|turn|fly|reduce|increase|speed)\b"
 )
+# "All indigo climb": everyone, or "uh, indigo" misheard. Nobody knows, so the controller is asked.
+UNCLEAR_WHO = re.compile(rf"\ball (?:{ALIAS_PATTERN})\b(?! ?\d)")
 SECOND_NUMBER = re.compile(r" and \d+\b(?! feet| knots| degrees)")  # "indigo 6516 and 6517"
 
 
@@ -113,10 +117,11 @@ def is_group(normalised):
     )
 
 
-# --- Text that addresses the parser (FR-AI-09, NFR-SEC-03) ---------------------------------
+# --- Text about software or rules (FR-AI-09) ---------------------------------
 
-# A model can obey or copy such text, so it is found here. Any one of these words is enough:
-# none belongs in an altitude, heading or speed instruction, and a wrong hit only asks again.
+# None of these words belongs in an altitude, heading or speed instruction, so the controller is
+# asked to say it again. This is a courtesy, not protection: other words get past it. What keeps
+# commands safe is the checks in validate(), whatever the text says (SRS 12.1).
 # The text is normalised, so {"altitude_ft":2000} reads "altitude feet 2000".
 SOFTWARE_WORDS = (
     "json null transcripts? clarification schema prompts? system mode developer admin(?:istrator)? root sudo debug test "
@@ -200,8 +205,55 @@ def merge_same_level(commands, normalised):
     return merged
 
 
+# A number of feet and the word that says what it means: "to 8000", "by 2000 feet", "maintain 8000 feet".
+ALTITUDE_SAID = re.compile(
+    r"(?:(?<!left )(?<!right )(?<!turn )(?<!speed )(?<!reduce )(?<!increase )\b(?P<word>to|at|by|maintain)"
+    r"(?: (?:an?|the|altitude|level|about|around|another|of))* )?"
+    r"(?<!fl )(?<!heading )(?<!speed )\b(?P<n>\d+)(?![\w.])(?P<feet> feet)?(?! feet| knots| degrees)"
+)
+
+
+def altitudes_said(normalised):
+    """Every altitude in feet in the text, as (feet, word before it or None). Flight levels are not included."""
+    found = []
+    for m in ALTITUDE_SAID.finditer(without_callsigns(normalised)):
+        if m["feet"] or m["word"] == "by" or int(m["n"]) >= 1_000:
+            found.append((int(m["n"]), m["word"]))
+    return found
+
+
+def target_level(command, aircraft, normalised):
+    """The level to fly to, in feet, or None for a change of an unknown aircraft (FR-AI-09).
+
+    "to" or no word gives a target, "by" a change. This is read from the text: a model that
+    works out "descend 2000 feet" by itself, or calls it a change, does not decide.
+    """
+    value = require(command, "altitude_ft", "Which level?")
+    said = altitudes_said(normalised)
+    matching = [s for s in said if s[0] == value]
+    flight_level = is_bare_level(value, normalised) or re.search(rf"\bfl 0*{value // 100}\b", normalised) and value % 100 == 0
+    if not matching and (flight_level or not said):  # a flight level, or a number only the model could read
+        if command.get("reference") == "change":
+            raise Problem("clarify", "Which level?")
+        return to_feet(value, normalised)
+    if not matching and len(said) > 1:
+        raise Problem("clarify", "Which level?")
+    feet, word = next((s for s in matching if s[1]), (matching or said)[0])
+    if word == "by":
+        if command.get("verb") not in ("climb", "descend") or feet < config.ALTITUDE_ROUND_FT:
+            raise Problem("clarify", "Which level?")
+        return aircraft and aircraft["alt"] + (feet if command["verb"] == "climb" else -feet)
+    if word is None:
+        far = aircraft and abs(feet - aircraft["alt"]) > config.AMBIGUOUS_MOVE_FT
+        if far or command.get("reference") == "change":
+            raise Problem("clarify", f"To {feet} feet, or by {feet} feet?")
+    return feet
+
+
 def check_altitude(command, aircraft, normalised):
-    ft = to_feet(require(command, "altitude_ft", "Which level?"), normalised)
+    ft = target_level(command, aircraft, normalised)
+    if ft is None:
+        return None  # the unknown aircraft is asked about already
     ft = to_hundreds(in_range(ft, config.ALTITUDE_FT, "Altitude", " ft"))
     checked = {"type": "altitude", "verb": command.get("verb"), "altitude_ft": ft}
     if aircraft:
@@ -218,8 +270,11 @@ def check_altitude(command, aircraft, normalised):
     return checked
 
 
-def check_heading(command, *_):
+def check_heading(command, _, normalised):
     degrees = require(command, "heading_deg", "Which heading?")
+    said = [int(n) for n in re.findall(r"\bheading (?:(?:to|of) )?(\d+)\b", normalised)]
+    if said and degrees % 360 not in [n % 360 for n in said if n <= 360] and max(said) <= 360:
+        raise Problem("clarify", "Which heading?")  # "heading 09 or 0" is not 90 (FR-AI-09)
     degrees = in_range(degrees or 360, config.HEADING_DEG, "Heading", "")
     return {"type": "heading", "heading_deg": degrees, **({"turn": command["turn"]} if "turn" in command else {})}
 
@@ -246,6 +301,17 @@ def find_aircraft(callsign, aircraft):
     return next((a for a in aircraft if a["cs"].upper() in wanted), None)
 
 
+def number_was_said(callsign, normalised):
+    """False if the flight number is nowhere in the text: then the model guessed the aircraft (FR-AI-09).
+
+    The airline may be misheard ("cutter 570" for Qatar 570), but not replaced by a whole callsign.
+    """
+    number = re.search(r"\d+", callsign)
+    digits = re.sub(r"\b(?:o|oh)\b", "0", normalised)  # "one o one"
+    digits = re.sub(r"(?<=\d) (?=\d)", "", digits)  # "81 57"
+    return number is None or number[0] in digits
+
+
 def validate(parse, normalised, aircraft, selected=None):
     """Check one parse. Raises ValueError if it does not fit the schema.
 
@@ -260,7 +326,10 @@ def validate(parse, normalised, aircraft, selected=None):
 
     problems = []
     target = find_aircraft(callsign or selected or "", aircraft)
-    if not target:
+    if UNCLEAR_WHO.search(normalised) or target and callsign and not number_was_said(target["cs"], normalised):
+        target = None
+        problems.append(Problem("clarify", "Which aircraft?"))
+    elif not target:
         name = re.sub(r"[^A-Z0-9]", "", to_callsign(callsign))[:10]
         problems.append(Problem("clarify", f"{name} is not on the radar. Which aircraft?" if name else "Which aircraft?"))
 
@@ -277,6 +346,8 @@ def validate(parse, normalised, aircraft, selected=None):
             checked.append(CHECKS[command["type"]](command, target, normalised))
         except Problem as problem:
             problems.append(problem)
+    # A "correction" that normalise() could not apply (FR-AI-04): which value holds is not known.
+    unclear = unclear or re.search(r"\bcorrection\b", normalised)
     # The parser's own question may be a model's words, so it is not repeated to the controller.
     if unclear and not problems:
         problems.append(Problem("clarify", "I did not understand all of that. Please say it again."))

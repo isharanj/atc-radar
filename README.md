@@ -42,7 +42,13 @@ Without the server, the dashboard shows `web/data/demo-report.json`. To rebuild 
 
 Type in the bar under the radar, or press Speak in Chrome or Edge: "IndiGo 6516, climb flight level 360 and turn left heading 270". `/` jumps to the bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft. A command that would create a new conflict asks first. Commands work only on simulated aircraft.
 
-Gemini reads the command when a key is set, and the rules in `ai/rules.py` do otherwise; the result card says which. With `PARSER_MODE = "rules-first"` in `ai/config.py`, the rules answer what they fully understand and Gemini gets only the rest. A key added to or removed from `.env` counts at once, without a restart. The terminal shows why Gemini was not used. Every command is stored in the `command_log` table.
+The rules in `ai/rules.py` answer what they fully understand, and Gemini reads the rest when a key is set; the result card says which. With `PARSER_MODE = "gemini-first"` in `ai/config.py`, Gemini reads every command.
+
+"Descend to 2000 feet" means that level, and "descend by 2000 feet" a change. Without either word it is a level too, but the radar asks if that is more than 10,000 ft away; answer "to" or "by".
+
+When something is missing, the radar asks, and "Answering: …" shows above the bar. Reply with just the missing part ("IndiGo 6516", "three four zero", "by"), or give a new command, which replaces the unfinished one. The question ends after 30 s, or with Escape or Cancel. To correct yourself, say "correction" and the new value: "flight level three four, correction, three six zero".
+
+A key added to or removed from `.env` counts at once, without a restart. The terminal shows why Gemini was not used. Every command is stored in the `command_log` table.
 
 With Speak, the browser sends the sound to its own speech service (Google's in Chrome). With a Gemini key, the text and the simulated traffic go to Google.
 
@@ -50,15 +56,17 @@ The prompt is `ai/prompts/command_parser.md`; raise the version in its first lin
 
 ## Evaluate the parsers
 
-`python -m ai.evals.run --parser both` scores the rules and Gemini on the 86 labelled cases in `ai/evals/commands.jsonl` and the 15 held-out cases in `ai/evals/holdout.jsonl`, and writes `ai/evals/report.md`. `--models A B` compares models. Raw results go to `data/eval_results.json`.
+`python -m ai.evals.run --parser both` scores the rules and Gemini on the 107 labelled cases in `ai/evals/commands.jsonl` and the 15 held-out cases in `ai/evals/holdout.jsonl`, and writes `ai/evals/report.md`. `--models A B` compares models. Raw results go to `data/eval_results.json`.
 
-Gemini's answers are cached in `data/eval_cache.json`, so a second run is quick and gives the same scores. `--no-cache` asks again: about 8 minutes and 101 requests or more per model. Google's free tier allowed 500 requests a day per model in January 2027, shared with the app. A run that hits the limit continues later without `--no-cache`.
+Gemini's answers are cached in `data/eval_cache.json`, so a second run is quick and gives the same scores. `--no-cache` asks again: about 10 minutes and 122 requests or more per model. Google's free tier allowed 500 requests a day per model in January 2027, shared with the app. A run that hits the limit continues later without `--no-cache`.
 
-To add a case, copy a line and give it a new `id`. Use `"source": "real"` only for text from `command_log`. `tests.test_schema` checks every label.
+To add a case, copy a line and give it a new `id`. Use `"source": "real"` only for text from `command_log`. `also_acceptable` lists other outcomes that are right too. `tests.test_schema` checks every label.
 
 ## Test
 
 `node tests/conflict.test.js`
+
+`node tests/command.test.js`
 
 `python -m unittest tests.test_pipeline`
 

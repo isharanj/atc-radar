@@ -123,7 +123,7 @@ def normalise(text):
         else:
             out.append(tokens[i])
             i += 1
-    return re.sub(r"(?: ?,)+", ",", " ".join(out)).strip(", ")
+    return apply_corrections(re.sub(r"(?: ?,)+", ",", " ".join(out)).strip(", "))
 
 
 def split_token(token, before):
@@ -187,6 +187,82 @@ def to_callsign(text):
     if len(found) == 1 and found[0][1:] == (0, len(normalised)):
         return found[0][0]
     return normalised.replace(" ", "").upper()
+
+
+# --- "Correction" (FR-AI-04) ---------------------------------------------------------------
+
+# A value with the words that belong to it: "fl 340", "heading 270 degrees", "speed to 250 knots", "2000 feet", "360".
+VALUE = re.compile(r"(?:\b(?P<name>fl|heading|speed)(?P<link>(?: to| at| of)?) )?(?<![\w.])(?P<n>\d+)(?![\w.])(?: (?P<unit>feet|knots|degrees)\b)?")
+KINDS = {"fl": "altitude", "feet": "altitude", "heading": "heading", "degrees": "degrees", "speed": "speed", "knots": "speed"}
+VERB_KINDS = {"climb": "altitude", "descend": "altitude", "maintain": "altitude", "reduce": "speed", "increase": "speed"}
+VERB_BEFORE = re.compile(r"\b(climb|descend|maintain|reduce|increase)(?: to| at| by| altitude| level)* $")
+CORRECTION = re.compile(r",? ?\bcorrection\b,? ?")
+# Words repeated before the new value: "climb 340, correction, climb 360".
+REPEATED = re.compile(r"(?:(?:climb|descend|maintain|turn|fly|left|right|reduce|increase|to|at|by) )*")
+
+
+def apply_corrections(text):
+    """"climb fl 34, correction, 360" -> "climb fl 360".
+
+    The value after "correction" replaces the one before it. Whatever is less clear than
+    that stays as it is, with the word "correction", and the guardrails ask.
+    """
+    start = 0
+    while m := CORRECTION.search(text, start):
+        corrected = correct(text[:m.start()], text[m.end():])
+        if corrected is None:
+            start = m.end()
+        else:
+            text, start = corrected, 0
+    return text
+
+
+def correct(before, after):
+    """The text with the first value of `after` in place of one in `before`, or None."""
+    callsigns = find_callsigns(before)
+    new = CALLSIGN.match(after)
+    if new:
+        if not callsigns:
+            return None
+        _, start, end = callsigns[-1]
+        return before[:start] + new[0] + before[end:] + after[new.end():]
+
+    repeated = REPEATED.match(after)[0]
+    new = VALUE.match(after, len(repeated))
+    words = set(repeated.split()) - {"to", "at"}
+    if not new or not words <= set(before.split()) or "by" in before.split() and "to" in repeated.split():
+        return None  # another verb or side, or a change that became a target: not only the value differs
+    rest = after[new.end():]
+    if callsigns and callsigns[-1][2] == len(before):  # "indigo 6516, correction, 6517"
+        return re.sub(r"\d\w*$", new["n"], before) + rest if new[0] == new["n"] and not repeated else None
+
+    olds = [m for m in VALUE.finditer(before) if not any(start <= m.start() < end for _, start, end in callsigns)]
+    kind = kind_of(new, "")
+    last = olds[-1] if olds and olds[-1].end() == len(before) else None
+    old = last if last and fits(kind, kind_of(last, before)) else None
+    if not old and kind:  # said later: "climb fl 340, turn left heading 270, correction, fl 360"
+        old = next((m for m in reversed(olds) if kind_of(m, before) == kind), None)
+    if not old:
+        return None
+    if not kind:  # a number alone keeps the words around the old one
+        value = before[old.start():old.start("n")] + new["n"] + (f" {old['unit']}" if old["unit"] else "")
+    elif old["name"] in ("heading", "speed") and not new["name"]:
+        value = f"{old['name']}{old['link']} {new[0]}"
+    else:
+        value = new[0]
+    return before[:old.start()] + value + before[old.end():] + rest
+
+
+def kind_of(value, before):
+    """altitude, heading, degrees or speed, from the value's own words or the verb before it. Else None."""
+    word = value["name"] or value["unit"]
+    verb = None if word else VERB_BEFORE.search(before[:value.start()])
+    return KINDS[word] if word else VERB_KINDS[verb[1]] if verb else None
+
+
+def fits(new, old):
+    """May a value of kind `new` replace one of kind `old`? "Heading 270, correction, 280 degrees" may."""
+    return new is None or old is None or new == old or (new, old) == ("degrees", "heading")
 
 
 # --- Readback (FR-AI-11) -----------------------------------------------------------------

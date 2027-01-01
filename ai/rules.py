@@ -29,7 +29,7 @@ PATTERNS = [(kind, re.compile(pattern.replace("{n}", _N).replace("{to}", _TO).re
     ("turn_by", r"turn(?: by)? {n} degrees(?: to the)?(?: (?P<turn>left|right))?"),
     ("heading", r"(?:turn )?(?P<turn>left|right)(?: to| onto)? heading{to} {n}{deg}"),
     ("heading", r"(?:(?:fly|turn)(?: to| onto)? )?heading{to} {n}{deg}"),
-    ("altitude", r"(?P<verb>climb|descend|maintain)(?: and maintain)?{to}(?: altitude| level)? (?P<fl>fl )?{n}(?! knots| degrees)(?: feet)?"),
+    ("altitude", r"(?P<verb>climb|descend|maintain)(?: and maintain)?(?: to| at| (?P<by>by))?(?: altitude| level)? (?P<fl>fl )?{n}(?! knots| degrees)(?: feet)?"),
     # Value missing
     ("altitude", r"(?P<verb>climb|descend|maintain)\b"),
     ("heading", r"turn (?P<turn>left|right)\b(?: heading\b)?"),
@@ -73,6 +73,8 @@ def to_command(kind, found):
     if found.get("n"):
         # A level said without "FL" or "feet" is passed on as it is; the guardrails decide (FR-AI-09).
         command[VALUE_FIELD[kind]] = int(found["n"]) * (100 if found.get("fl") else 1)
+    if found.get("by"):
+        command["reference"] = "change"
     return command
 
 

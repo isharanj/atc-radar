@@ -56,6 +56,26 @@ PHRASES = [
     ("Flight Level 360", "fl 360"),
     ("flight level one zero zero", "fl 100"),
     ("flight level two hundred", "fl 200"),
+    # "Correction"
+    ("flight level three four, correction, three six zero", "fl 360"),
+    ("climb flight level 3 4 correction 360 and turn left heading 270", "climb fl 360 and turn left heading 270"),
+    ("climb fl340 correction climb fl360", "climb fl 360"),
+    ("climb fl340, correction, 8000 feet", "climb 8000 feet"),
+    ("climb fl340, turn left heading 270, correction, flight level 360", "climb fl 360, turn left heading 270"),
+    ("turn left heading 270 correction 280 degrees", "turn left heading 280 degrees"),
+    ("speed 250 knots correction two three zero", "speed 230 knots"),
+    ("speed 250 correction 230 knots, turn left", "speed 230 knots, turn left"),
+    ("descend by 2000 feet, correction, 3000 feet", "descend by 3000 feet"),
+    ("climb to 340 correction 36 correction 380", "climb to 380"),
+    ("indigo 6516, correction, 6517 climb", "indigo 6517 climb"),
+    ("indigo 6516 climb correction emirates 511", "emirates 511 climb"),
+    # Not clear enough to replace anything: the word stays and the guardrails ask
+    ("climb fl340 correction descend fl320", "climb fl 340 correction descend fl 320"),
+    ("turn left heading 270 correction right heading 280", "turn left heading 270 correction right heading 280"),
+    ("descend by 2000 feet correction to 3000 feet", "descend by 2000 feet correction to 3000 feet"),
+    ("climb 340 correction heading 270", "climb 340 correction heading 270"),
+    ("indigo 6516 climb correction 340", "indigo 6516 climb correction 340"),
+    ("fl 34 correction 3v60", "fl 34 correction 3v60"),
     # k, commas and units
     ("8k", "8000"),
     ("8.5k", "8500"),
@@ -163,6 +183,8 @@ class RulesTest(unittest.TestCase):
             ("descend 8,000 feet", altitude(8000, "descend")),
             ("descend to eight thousand", altitude(8000, "descend")),
             ("descend to altitude 8k", altitude(8000, "descend")),
+            ("descend by 2000 feet", {**altitude(2000, "descend"), "reference": "change"}),
+            ("climb by two thousand", {**altitude(2000), "reference": "change"}),
             ("maintain FL300", altitude(30000, "maintain")),
             ("climb to three sixty", altitude(360)),  # no unit: left to the guardrails
             ("turn left heading 270", heading(270, **left)),
@@ -207,7 +229,7 @@ class RulesTest(unittest.TestCase):
     def test_anything_not_understood_is_reported(self):
         for said, words in [
             ("do not climb FL360", "do not"), ("delta 123 climb FL360", "delta 123"), ("climb FL360 after passing Delhi", "after passing delhi"),
-            ("turn left 270", "270"), ("climb by 2000 feet", "by 2000 feet"), ("climb 8.5", "8.5"), ("climb 250 knots", "250 knots"), ("hello", "hello"),
+            ("turn left 270", "270"), ("climb 8.5", "8.5"), ("climb 250 knots", "250 knots"), ("hello", "hello"),
         ]:
             with self.subTest(said):
                 self.assertEqual(rules.parse_text(said)["clarification"], f"I did not understand: {words}")

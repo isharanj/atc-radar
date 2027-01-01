@@ -47,6 +47,10 @@
 
     <!-- Command bar and result card (FR-AI-01, FR-AI-14); js/command.js -->
     <section class="command" aria-label="Commands">
+      <div id="command-pending" class="warning" role="status" hidden>
+        <p id="pending-question"></p>
+        <button id="pending-cancel" type="button">Cancel</button>
+      </div>
       <form id="command-form" class="command-row">
         <label class="sr-only" for="command-text">Instruction</label>
         <input id="command-text" autocomplete="off" spellcheck="false" aria-describedby="command-hint">

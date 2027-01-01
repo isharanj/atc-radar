@@ -13,7 +13,7 @@ from pipeline.config import ROOT_DIR, env
 # --- Parser mode (FR-AI-07) ----------------------------------------------------------
 # "gemini-first": Gemini reads every command; the rules answer if it cannot.
 # "rules-first":  the rules answer if their outcome is ok; Gemini reads the rest.
-PARSER_MODE = "gemini-first"
+PARSER_MODE = "rules-first"
 
 # --- Gemini (FR-AI-05 to FR-AI-07, SRS 10.3, Appendix B) ---------------------------
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -48,6 +48,7 @@ BODY_DISCARD_BYTES = 1024 * 1024  # chosen: read and dropped, so that the browse
 ALTITUDE_FT = (1_000, 45_000)
 ALTITUDE_ROUND_FT = 100
 HEADING_DEG = (1, 360)  # 0 is accepted as 360
+AMBIGUOUS_MOVE_FT = 10_000  # above this, a level said without "to" or "by" is asked about
 TURN_DEG = (5, 180)
 SPEED_KT = (160, 520)
 

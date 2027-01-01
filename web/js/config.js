@@ -134,6 +134,7 @@ ATC.config = {
     HISTORY: 20, // FR-AI-01
     LANGUAGES: { "en-IN": "English (India)", "en-US": "English (US)" }, // FR-AI-02
     TIMEOUT_MS: 15000, // longer than the server's 8 s for Gemini
+    PENDING_MS: 30000, // FR-AI-16: how long a question waits for its answer
   },
 
   // Radar drawing.
