@@ -1,0 +1,124 @@
+/* web/js/config.js: every fixed value the browser code needs (NFR-MNT-02).
+ *
+ * Airports come from SRS Appendix A, flight and limit constants from Appendix B.
+ * Server-side copies live in pipeline/config.py. Colours are in style.css.
+ *
+ * Scripts are plain <script> files that attach to one global, ATC, so they
+ * need no build step (C-03) and can also be loaded by Node for tests.
+ */
+"use strict";
+globalThis.ATC = globalThis.ATC || {};
+
+ATC.config = {
+  // Appendix A. rwy = main runway heading in degrees, approximate.
+  AIRPORTS: {
+    VIDP: { name: "Delhi", lat: 28.5665, lon: 77.1031, rwy: 100 },
+    VABB: { name: "Mumbai", lat: 19.0887, lon: 72.8679, rwy: 270 },
+    VOBL: { name: "Bengaluru", lat: 13.1986, lon: 77.7066, rwy: 90 },
+    VOMM: { name: "Chennai", lat: 12.9941, lon: 80.1709, rwy: 70 },
+    VOHS: { name: "Hyderabad", lat: 17.2403, lon: 78.4294, rwy: 90 },
+    VECC: { name: "Kolkata", lat: 22.6547, lon: 88.4467, rwy: 10 },
+    OMDB: { name: "Dubai", lat: 25.2532, lon: 55.3657, rwy: 120 },
+    EGLL: { name: "London Heathrow", lat: 51.47, lon: -0.4543, rwy: 90 },
+    KJFK: { name: "New York JFK", lat: 40.6413, lon: -73.7781, rwy: 40 },
+  },
+
+  // FR-RAD-02: selectable range -> ring spacing for FR-RAD-01, both in NM.
+  RING_SPACING_NM: { 20: 5, 40: 10, 60: 10, 100: 20, 150: 25 },
+  SPEEDS: [1, 2, 4, 8], // FR-RAD-10
+  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false },
+  STORAGE_KEY: "atc-radar-settings", // FR-RAD-13
+
+  // FR-RAD-09 flight model (Appendix B).
+  FLIGHT: {
+    TURN_DEG_S: 3,
+    CLIMB_FPM: 2000,
+    DESCENT_FPM: 1800,
+    ACCEL_KT_S: 1,
+    MAX_STEP_S: 0.5,
+    MIN_ALT_FT: 0,
+    MAX_ALT_FT: 45000,
+  },
+
+  // FR-RAD-08 traffic generator. Pairs are [lowest, highest].
+  TRAFFIC: {
+    MIN: 4,
+    MAX: 30,
+    ENTRY_FRAC: 0.95, // of range
+    EXIT_FRAC: 1.08,
+    AIM_FRAC: 0.45,
+    OVERFLIGHT_SHARE: 0.7,
+    OVERFLIGHT_KT: [420, 490],
+    OVERFLIGHT_FT: [24000, 38000],
+    ARRIVAL_KT: [300, 360],
+    ARRIVAL_FT: [14000, 20000],
+    ARRIVAL_CLEARED_FT: 4000,
+    ARRIVAL_CLEARED_KT: 220,
+    HOMING_NM: 25,
+    LANDED_NM: 3,
+    ENTRY_CLEAR_NM: 10, // new aircraft avoid entering closer than this to others
+    ENTRY_TRIES: 20,
+    SEED_MAX_FRAC: 0.8, // how far along its path seeded traffic may start
+  },
+
+  // FR-RAD-10 injected conflict.
+  INJECT: { TRACK_GAP_DEG: [60, 175], MEET_S: [150, 210], MEET_FRAC: 0.1 },
+
+  // FR-CON-06: separation settings. h in NM, v in ft, look in seconds (Appendix B).
+  SEPARATION: {
+    sim: { h: 5, v: 1000, look: 300 },
+    live: { h: 3, v: 1000, look: 120 },
+    OPTIONS: { h: [3, 5], v: [1000, 2000], look: [120, 180, 300] },
+  },
+
+  // Conflict engine (SRS 5.3, 5.4).
+  CONFLICT: {
+    STEP_S: 5, // FR-CON-01 prediction step
+    LOW_TRAFFIC_FT: 2500, // FR-CON-02
+    STEADY_EPS: 0.01, // degrees or kt: closer than this to the clearance is steady
+    LEVEL_COSTS: [[1000, 1.0], [2000, 2.0]], // [ft, cost]
+    TURN_COSTS: [[20, 1.7], [30, 2.1], [45, 2.7], [60, 3.3]], // [degrees, cost]
+    COMBINED_COSTS: { SPLIT_1000: 3, BOTH_RIGHT_30: 4, SPLIT_2000: 5 },
+    LEVEL_ROUND_FT: 1000,
+    LEVEL_FT: [3000, 43000],
+    RESOLVE_MARGIN_NM: 0.05,
+    RESTORE_S: 60, // FR-CON-09
+    AUTO_UNDER_S: 150, // FR-CON-12
+    AUTO_REPEAT_S: 30,
+    CLEARED_AFTER_MS: 3000, // log "cleared" only if a conflict stays away this long
+  },
+
+  // FR-RAD-07 manual instruction limits (Appendix B).
+  COMMAND: {
+    ALT_FT: [1000, 45000],
+    ALT_ROUND_FT: 100,
+    BARE_FL: [10, 450], // a number in this range is a flight level
+    FL_WORDING_FT: 10000, // at or above this, altitudes are worded as FL
+    HDG_DEG: [1, 360],
+    SPEED_KT: [160, 520],
+  },
+
+  // Radar drawing.
+  RADAR: {
+    SWEEP_S: 4, // FR-RAD-03
+    LEADER_S: 60, // FR-RAD-04
+    TRAIL_POINTS: 6,
+    TRAIL_EVERY_S: 4,
+    VS_ARROW_FPM: 300,
+    CENTRELINE_NM: 12, // FR-RAD-01
+    RUNWAY_NM: 2,
+    PICK_PX: 16, // FR-RAD-06
+    PATH_S: 300, // selected aircraft's predicted path: look-ahead and step
+    PATH_STEP_S: 5,
+    PULSE_S: 1, // FR-RAD-05
+  },
+
+  DETECT_EVERY_MS: 500, // how often app.js calls the conflict engine (FR-CON-05)
+  PANEL_EVERY_MS: 250,
+  MAX_FRAME_S: 0.5, // longest real time one frame may advance (hidden tabs)
+  LOG_MAX: 60, // FR-RAD-11
+
+  // Simulated callsigns use the airlines of Appendix C.
+  AIRLINES: ["IGO", "AIC", "AXB", "AKJ", "SEJ", "UAE", "QTR", "ETD", "SIA", "BAW", "DLH", "THY", "AFR"],
+  TYPES: ["A20N", "A21N", "A320", "B738", "B38M", "A359", "B77W", "B789"],
+};

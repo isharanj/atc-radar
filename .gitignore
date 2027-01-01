@@ -1,0 +1,7 @@
+# ATC Radar Simulator - files that must never be committed (SRS 14.2, NFR-SEC-01)
+data/
+# data/ above would also hide web/data/, which holds the bundled demo report (FR-ANA-09)
+!web/data/
+.env
+__pycache__/
+*.pyc

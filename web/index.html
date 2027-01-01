@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<!-- web/index.html: the radar page (SRS 10.1). Structure only; behaviour is in
+     js/app.js. Plain HTML, no framework or build step (C-03). -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATC Radar Simulator</title>
+  <link rel="icon" href="data:,">
+  <!-- Loaded without blocking, so the page still opens at once when offline. -->
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" media="print" onload="this.media='all'"
+        href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=JetBrains+Mono&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>ATC Radar</h1>
+    <fieldset class="toggle">
+      <legend class="sr-only">Traffic source</legend>
+      <label><input type="radio" name="mode" value="sim" checked><span>Simulation</span></label>
+      <label><input type="radio" name="mode" value="live"><span>Live</span></label>
+    </fieldset>
+    <label class="field">Airport <select id="airport"></select></label>
+    <label class="field">Range <select id="range"></select></label>
+    <label class="field">Speed <select id="speed"></select></label>
+    <label class="field">Traffic <input id="traffic" type="range"> <output id="traffic-value" for="traffic"></output></label>
+    <button id="pause" type="button">Pause</button>
+    <button id="inject" type="button">Inject conflict</button>
+  </header>
+
+  <main>
+    <section class="scope" aria-label="Radar">
+      <canvas id="radar" role="img" aria-label="Radar scope. Click an aircraft to select it."></canvas>
+      <p id="status" class="status"></p>
+      <ul class="legend" aria-label="Aircraft colours">
+        <li class="key-green">Separated</li>
+        <li class="key-amber">Conflict predicted</li>
+        <li class="key-red">Separation lost</li>
+        <li class="key-cyan">Selected</li>
+        <li class="key-ground">On ground</li>
+      </ul>
+    </section>
+
+    <aside class="panel" aria-label="Traffic details">
+      <dl class="tiles">
+        <div><dt>Aircraft</dt><dd id="stat-aircraft">0</dd></div>
+        <div class="tile-amber"><dt>Predicted</dt><dd id="stat-predicted">0</dd></div>
+        <div class="tile-red"><dt>Lost</dt><dd id="stat-lost">0</dd></div>
+      </dl>
+
+      <section>
+        <h2>Separation</h2>
+        <div class="sep">
+          <label>Horizontal <select id="sep-h"></select></label>
+          <label>Vertical <select id="sep-v"></select></label>
+          <label>Look-ahead <select id="sep-look"></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="low-filter"> Ignore traffic below 2,500 ft</label>
+        <label class="check"><input type="checkbox" id="auto-resolve"> Resolve conflicts automatically</label>
+      </section>
+
+      <section>
+        <h2>Conflicts</h2>
+        <p id="no-conflicts" class="hint">No conflicts predicted.</p>
+        <ol id="conflicts" class="cards"></ol>
+      </section>
+
+      <section>
+        <h2>Selected aircraft</h2>
+        <p id="selected-none" class="hint">Click an aircraft on the radar.</p>
+        <div id="selected" hidden>
+          <p id="sel-cs" class="callsign"></p>
+          <dl class="facts">
+            <dt>Type</dt><dd id="sel-type"></dd>
+            <dt>Altitude</dt><dd id="sel-alt"></dd>
+            <dt>Speed</dt><dd id="sel-gs"></dd>
+            <dt>Heading</dt><dd id="sel-hdg"></dd>
+            <dt>Vertical rate</dt><dd id="sel-vs"></dd>
+            <dt>Source</dt><dd id="sel-src"></dd>
+          </dl>
+          <div id="sel-forms">
+            <form data-kind="heading">
+              <label for="in-heading">Heading</label>
+              <input id="in-heading" name="value" inputmode="numeric" autocomplete="off" placeholder="270" aria-describedby="form-error">
+              <button>Set</button>
+            </form>
+            <form data-kind="level">
+              <label for="in-level">Level</label>
+              <input id="in-level" name="value" autocomplete="off" placeholder="360 or 8000" aria-describedby="form-error">
+              <button>Set</button>
+            </form>
+            <form data-kind="speed">
+              <label for="in-speed">Speed</label>
+              <input id="in-speed" name="value" inputmode="numeric" autocomplete="off" placeholder="250" aria-describedby="form-error">
+              <button>Set</button>
+            </form>
+            <p id="form-error" class="error" role="alert"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="log-section">
+        <h2>Event log</h2>
+        <ol id="log" tabindex="0" aria-label="Event log, newest first"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Order matters: each file uses the ones above it. -->
+  <script src="js/config.js"></script>
+  <script src="js/geo.js"></script>
+  <script src="js/sim.js"></script>
+  <script src="js/radar.js"></script>
+  <script src="js/conflict.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
