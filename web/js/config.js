@@ -26,7 +26,7 @@ ATC.config = {
   // FR-RAD-02: selectable range -> ring spacing for FR-RAD-01, both in NM.
   RING_SPACING_NM: { 20: 5, 40: 10, 60: 10, 100: 20, 150: 25 },
   SPEEDS: [1, 2, 4, 8], // FR-RAD-10
-  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false, hotspots: false, source: "adsblol" },
+  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false, hotspots: false, source: "adsblol", voiceLang: "en-IN", speak: true },
   STORAGE_KEY: "atc-radar-settings", // FR-RAD-13
 
   // FR-RAD-09 flight model (Appendix B).
@@ -126,6 +126,14 @@ ATC.config = {
     FL_WORDING_FT: 10000, // at or above this, altitudes are worded as FL
     HDG_DEG: [1, 360],
     SPEED_KT: [160, 520],
+  },
+
+  // Command bar (SRS 9.1). The server has its own copy of TEXT_MAX in ai/config.py.
+  COMMAND_BAR: {
+    TEXT_MAX: 300, // FR-AI-03
+    HISTORY: 20, // FR-AI-01
+    LANGUAGES: { "en-IN": "English (India)", "en-US": "English (US)" }, // FR-AI-02
+    TIMEOUT_MS: 15000, // longer than the server's 8 s for Gemini
   },
 
   // Radar drawing.

@@ -95,6 +95,43 @@ const tests = {
     assert.ok(Math.abs(p.x[60] - 40) < 1e-9 && Math.abs(p.y[60]) < 1e-9);
   },
 
+  "FR-AI-13: a forced turn direction is flown the long way round, and predicted so"() {
+    for (const [turn, sign] of [["left", -1], ["right", 1]]) {
+      const world = sim.createWorld({ rangeNm: 60, traffic: 4 });
+      const ac = plane({ tHdg: 90 });
+      world.instruct(ac, { heading: 90 + sign * -30, turn }); // 30 degrees away, but the other way
+      assert.equal(ac.turnDir, turn);
+      const p = conflict.predict(ac, 300);
+      const flown = { ...ac };
+      let turned = 0;
+      for (let k = 1; k <= 60; k++) {
+        const before = flown.hdg;
+        sim.advance(flown, 5);
+        turned += geo.angleDiff(before, flown.hdg);
+        assert.ok(Math.hypot(p.x[k] - flown.x, p.y[k] - flown.y) < 1e-6, `${turn}, step ${k}`);
+      }
+      assert.ok(Math.abs(turned - sign * 330) < 1e-6, `turned ${turned}`);
+      assert.equal(flown.turnDir, null);
+      assert.deepEqual(conflict.withCommand(plane({ id: ac.id, cs: ac.cs }), { heading: 90 + sign * -30, turn }), ac);
+    }
+  },
+
+  "FR-AI-12: only conflicts that the instruction would add are reported, and nothing moves"() {
+    const old = headOn(40, { y: 100 }, { y: 100 });
+    const climber = plane({ alt: 28000, x: -20 });
+    const other = plane({ x: 20, hdg: 270, alt: 31000 });
+    const chaser = plane({ x: -8, y: -100 });
+    const ahead = plane({ y: -100 });
+    const all = [...old, climber, other, chaser, ahead];
+    const before = structuredClone(all);
+    const found = (ac, cmd) => conflict.newConflicts(all, ac.id, cmd, SEP).map((c) => [c.a, c.b]);
+    assert.deepEqual(found(climber, { altitude: 31000 }), [[climber.id, other.id]]);
+    assert.deepEqual(found(climber, { altitude: 29000 }), []);
+    assert.deepEqual(found(chaser, { speed: 600 }), [[chaser.id, ahead.id]]); // speed counts too
+    assert.deepEqual(found(old[0], { speed: 470 }), []); // predicted already
+    assert.deepEqual(all, before);
+  },
+
   "FR-CON-02: ground and low traffic are ignored; the low filter can be off"() {
     assert.equal(conflict.detect(headOn(20, { ground: true }), SEP).length, 0);
     const low = headOn(20, { alt: 2400 }, { alt: 2400 });

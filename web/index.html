@@ -32,6 +32,7 @@
   </header>
 
   <main>
+    <div class="left">
     <section class="scope" aria-label="Radar">
       <canvas id="radar" role="img" aria-label="Radar scope. Click an aircraft to select it."></canvas>
       <p id="status" class="status"></p>
@@ -43,6 +44,38 @@
         <li class="key-ground">On ground</li>
       </ul>
     </section>
+
+    <!-- Command bar and result card (FR-AI-01, FR-AI-14); js/command.js -->
+    <section class="command" aria-label="Commands">
+      <form id="command-form" class="command-row">
+        <label class="sr-only" for="command-text">Instruction</label>
+        <input id="command-text" autocomplete="off" spellcheck="false" aria-describedby="command-hint">
+        <button id="command-mic" type="button" aria-pressed="false">Speak</button>
+        <button id="command-send">Send</button>
+      </form>
+      <div class="command-row command-options">
+        <label class="field" id="voice-field">Voice <select id="voice-lang"></select></label>
+        <label class="check" id="speak-field"><input type="checkbox" id="speak"> Speak readback</label>
+        <p id="ai-status" class="hint">Checking Gemini…</p>
+      </div>
+      <p id="command-hint" class="hint" role="status"></p>
+      <div id="command-warning" class="warning" role="alert" hidden>
+        <p id="warning-text"></p>
+        <button id="warning-execute" type="button">Execute anyway</button>
+        <button id="warning-cancel" type="button">Cancel</button>
+      </div>
+      <article id="result" class="result" aria-label="Last command" hidden>
+        <div class="result-top"><span id="result-status" class="badge"></span> <strong id="result-main"></strong></div>
+        <ul id="result-issues"></ul>
+        <dl class="facts">
+          <dt>Heard</dt><dd id="result-text"></dd>
+          <dt>Normalised</dt><dd id="result-normalised"></dd>
+          <dt>Source</dt><dd id="result-source"></dd>
+        </dl>
+        <details><summary>Parsed JSON</summary><pre id="result-json"></pre></details>
+      </article>
+    </section>
+    </div>
 
     <aside class="panel" aria-label="Traffic details">
       <dl class="tiles">
@@ -118,6 +151,7 @@
   <script src="js/radar.js"></script>
   <script src="js/conflict.js"></script>
   <script src="js/live.js"></script>
+  <script src="js/command.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

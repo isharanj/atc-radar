@@ -3,7 +3,8 @@
  * Traffic is the simulated world (sim.js) or the live feed (live.js).
  * Flow: every animation frame advances the traffic, then draws it. Every 0.5 s,
  * and straight after any instruction, runConflictEngine() checks for conflicts
- * (conflict.js) and updates the cards and the log.
+ * (conflict.js) and updates the cards and the log. Typed and spoken commands come
+ * from command.js.
  *
  * All text reaches the page through textContent, never as HTML (NFR-SEC-05).
  */
@@ -23,9 +24,10 @@
       if (Object.hasOwn(C.AIRPORTS, saved.airport)) s.airport = saved.airport;
       if (Object.hasOwn(C.RING_SPACING_NM, saved.range)) s.range = Number(saved.range);
       if (Object.hasOwn(C.LIVE.SOURCES, saved.source)) s.source = saved.source;
+      if (Object.hasOwn(C.COMMAND_BAR.LANGUAGES, saved.voiceLang)) s.voiceLang = saved.voiceLang;
       if (C.SPEEDS.includes(saved.speed)) s.speed = saved.speed;
       if (Number.isInteger(saved.traffic) && saved.traffic >= C.TRAFFIC.MIN && saved.traffic <= C.TRAFFIC.MAX) s.traffic = saved.traffic;
-      for (const k of ["lowFilter", "autoResolve", "hotspots"]) if (typeof saved[k] === "boolean") s[k] = saved[k];
+      for (const k of ["lowFilter", "autoResolve", "hotspots", "speak"]) if (typeof saved[k] === "boolean") s[k] = saved[k];
       for (const [k, allowed] of Object.entries(C.SEPARATION.OPTIONS)) if (allowed.includes(saved.sep?.[k])) s.sep[k] = saved.sep[k];
     } catch {
       // Storage unavailable or damaged: use the defaults.
@@ -138,6 +140,7 @@
     state.conflicts = [];
     known.clear();
     autoTime.clear();
+    commandBar.reset();
   }
 
   // ---- Conflict cards (FR-CON-11) ----------------------------------------
@@ -321,6 +324,23 @@
     runConflictEngine(true);
     updatePanel();
   }
+
+  /** What the command bar may see and do (command.js). */
+  const commandBar = ATC.command.createCommandBar({
+    settings,
+    saveSettings,
+    logEvent,
+    isLive: () => state.mode !== "sim",
+    airport: () => settings.airport,
+    aircraft,
+    selected,
+    newConflicts: (id, cmd) => ATC.conflict.newConflicts(aircraft(), id, cmd, { ...state.sep, lowFilter: settings.lowFilter }),
+    instruct(ac, cmd) {
+      world.instruct(ac, cmd);
+      runConflictEngine(true);
+      updatePanel();
+    },
+  });
 
   // ---- Panel and status line ---------------------------------------------
 

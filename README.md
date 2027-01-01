@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 7 (Gemini command service) complete. The server accepts commands; the radar page has no command bar yet.
+**Status:** Phase 8 (typed and spoken commands) complete. The evaluation of the two parsers is not built yet.
 
 ## Requirements
 
@@ -40,14 +40,13 @@ Without the server, the dashboard shows `web/data/demo-report.json`. To rebuild 
 
 ## Commands
 
-`POST /api/command` turns an instruction into checked commands and a readback, using Gemini when a key is set and the rules in `ai/rules.py` otherwise. The command bar comes in Phase 8. Until then, try it from PowerShell while the server runs; `source` in the answer says which parser was used:
+Type in the bar under the radar, or press Speak in Chrome or Edge: "IndiGo 6516, climb flight level 360 and turn left heading 270". `/` jumps to the bar, and Up and Down recall earlier commands. Without a callsign, the command goes to the selected aircraft. A command that would create a new conflict asks first. Commands work only on simulated aircraft.
 
-```powershell
-$body = '{"text": "get IndiGo 6516 up to 360", "context": {"mode": "sim", "airport": "VIDP", "selected": null, "aircraft": [{"cs": "IGO6516", "alt": 30000}]}}'
-Invoke-RestMethod http://localhost:8000/api/command -Method Post -ContentType application/json -Body $body
-```
+Gemini reads the command when a key is set, and the rules in `ai/rules.py` do otherwise; the result card says which. A key added to or removed from `.env` counts at once, without a restart. The terminal shows why Gemini was not used. Every command is stored in the `command_log` table.
 
-A key added to `.env` works without a restart. `GET /api/ai/status` shows whether a key is set, and the terminal shows why Gemini was not used. Every command is stored in the `command_log` table. The prompt is `ai/prompts/command_parser.md`; raise the version in its first line whenever you change it.
+With Speak, the browser sends the sound to its own speech service (Google's in Chrome). With a Gemini key, the text and the simulated traffic go to Google.
+
+The prompt is `ai/prompts/command_parser.md`; raise the version in its first line whenever you change it.
 
 ## Test
 

@@ -12,7 +12,8 @@
  *   Each aircraft's position and altitude are worked out every 5 s up to the
  *   look-ahead. While it is turning or changing speed, the simulator's own
  *   flight model is used (sim.advance), so the prediction and the simulation
- *   cannot disagree. Once it is steady, it moves in a straight line, which
+ *   cannot disagree: a forced turn direction (turnDir, FR-AI-13) takes the long
+ *   way round in both. Once it is steady, it moves in a straight line, which
  *   needs no small steps and is much faster. Climbs and descents are linear,
  *   so they are exact either way. An aircraft with no clearance (live traffic)
  *   keeps its track, speed and vertical rate.
@@ -253,10 +254,11 @@
   }
 
   /** The aircraft as it would be with the instruction applied (a copy). */
-  function withCommand(ac, { altitude, heading, turn }) {
+  function withCommand(ac, { altitude, heading, turn, speed }) {
     const copy = { ...ac };
     if (altitude !== undefined) copy.tAlt = altitude;
-    if (heading !== undefined) Object.assign(copy, { tHdg: geo.norm360(heading), turnDir: turn });
+    if (heading !== undefined) Object.assign(copy, { tHdg: geo.norm360(heading), turnDir: turn || null }); // FR-AI-13
+    if (speed !== undefined) copy.tGs = speed;
     return copy;
   }
 
@@ -297,11 +299,22 @@
     return detectTracks(predictAll(aircraft, sep), sep);
   }
 
+  /**
+   * FR-AI-12: conflicts that an instruction would add to those predicted already.
+   * Nothing is changed: it works on a copy of the aircraft.
+   */
+  function newConflicts(aircraft, id, cmd, sep) {
+    const key = (c) => `${c.a}/${c.b}`;
+    const before = new Set(detect(aircraft, sep).map(key));
+    const after = aircraft.map((ac) => (ac.id === id ? withCommand(ac, cmd) : ac));
+    return detect(after, sep).filter((c) => !before.has(key(c)));
+  }
+
   /** Conflicts, each with its `resolutions`: [best, alternative], maybe empty. */
   function analyse(aircraft, sep) {
     const tracks = predictAll(aircraft, sep);
     return detectTracks(tracks, sep).map((c) => ({ ...c, resolutions: resolve(c, tracks, sep) }));
   }
 
-  ATC.conflict = { cpa, predict, predictAll, checkPair, detect, analyse, withCommand };
+  ATC.conflict = { cpa, predict, predictAll, checkPair, detect, newConflicts, analyse, withCommand };
 })();

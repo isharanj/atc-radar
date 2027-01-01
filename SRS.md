@@ -329,13 +329,13 @@ Gemini and the rule parser return the same JSON shape, so the guardrails, the co
 | --- | --- | --- |
 | FR-AI-01 | Add a command bar to the radar page: text box, microphone button, Send. `/` focuses it, Enter sends, Up and Down recall the last 20 commands. | Must |
 | FR-AI-02 | Voice input with the browser Web Speech API, language selectable (en-IN default, en-US), interim words shown live, the final transcript sent. Where unsupported, hide the microphone and say typing still works. | Must |
-| FR-AI-03 | Send `POST /api/command` with the text (at most 300 characters) and context: every simulated aircraft’s callsign, altitude, cleared level, heading, cleared heading, speed and type, plus the selected callsign, airport and mode (sim or live). Reject bodies over 16 KB. | Must |
+| FR-AI-03 | Send `POST /api/command` with the text (at most 300 characters) and context: every simulated aircraft’s callsign, altitude, cleared level, heading, cleared heading, speed and type, plus the selected callsign, airport and mode (sim or live). The context is `{mode, airport, selected, aircraft}`: `selected` is a callsign or null, and each aircraft has the section 11.1 fields `cs`, `alt`, `tAlt`, `hdg`, `tHdg`, `gs` and `type`. Reject bodies over 16 KB. | Must |
 | FR-AI-04 | Normalise text before parsing: ICAO number words (tree, fower, fife, niner), digit-by-digit numbers (“six five one six” → 6516), grouped numbers (“five eleven” → 511, “one twenty” → 120), thousand and hundred (“one zero thousand five hundred” → 10500), “flight level” → FL, “8k” → 8000, “8,000” → 8000. Keep the raw text too. | Must |
 | FR-AI-05 | Call Gemini from the server only: model from `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), key from `GEMINI_API_KEY` in `.env`, system prompt from `ai/prompts/command_parser.md` (its version in a header line), temperature 0, schema-constrained JSON output using the parse schema (section 11.3), 8 s timeout. | Must |
 | FR-AI-06 | Send structured output as the current REST docs show (`generationConfig.responseFormat.text` with `mimeType: APPLICATION_JSON` and `schema`). If the API rejects that field name, retry once with `responseMimeType` + `responseJsonSchema`; if that fails too, use a JSON-only prompt and extract the JSON. Remember which mode works. Never retry an invalid-key error. | Must |
 | FR-AI-07 | Handle failures without blocking the user: on HTTP 429 fall back to the rule parser at once and show “rules (Gemini rate-limited)”; on a 5xx retry once after 1 s if the time budget allows, then fall back; on a timeout fall back at once; with no key, use rules and show “Gemini not configured”. All attempts for one command, including the output-mode retries of FR-AI-06, share one 8 s budget. | Must |
 | FR-AI-08 | Provide a rule-based parser (`ai/rules.py`) as offline fallback and evaluation baseline: callsign by ICAO code or telephony name + number; altitude (climb, descend, maintain + FL, feet or thousand); heading (turn left or right heading, fly heading); relative turn (turn left 20 degrees); speed (speed, reduce, increase, maintain N knots); several instructions joined by “and”, “then” or commas. | Must |
-| FR-AI-09 | Validate every parse (`ai/schema.py`) with outcome ok, clarify or rejected, all or nothing: callsign must match an aircraft on the radar (exact, or telephony + number mapped to the code); no callsign means the selected aircraft, else ask; altitude 1,000–45,000 ft rounded to 100; heading 1–360 (0 means 360); relative turn 5–180° with a direction; speed 160–520 kt; one instruction of each type at most, never both a heading and a relative turn. An altitude given without a unit as 10–450 is a flight level (“climb to three sixty” = FL360). An instruction addressed to several or all aircraft (“everyone”, “all aircraft”) is detected by code from the text and never falls back to the selected aircraft. Outcomes: clarify for an unknown callsign, no callsign with nothing selected, or a missing instruction or value; rejected for out-of-range values, duplicate types, a heading with a relative turn, and group instructions. | Must |
+| FR-AI-09 | Validate every parse (`ai/schema.py`) with outcome ok, clarify or rejected, all or nothing: callsign must match an aircraft on the radar (exact, or telephony + number mapped to the code); no callsign means the selected aircraft, else ask; when code can read exactly one callsign in the text, it replaces a callsign that Gemini dropped, and one that Gemini swapped if the spoken one is on the radar; altitude 1,000–45,000 ft rounded to 100; heading 1–360 (0 means 360); relative turn 5–180° with a direction; speed 160–520 kt; one instruction of each type at most, never both a heading and a relative turn. An altitude given without a unit as 10–450 is a flight level (“climb to three sixty” = FL360). An instruction addressed to several or all aircraft (“everyone”, “all aircraft”) is detected by code from the text and never falls back to the selected aircraft. Outcomes: clarify for an unknown callsign, no callsign with nothing selected, or a missing instruction or value; rejected for out-of-range values, duplicate types, a heading with a relative turn, and group instructions. | Must |
 | FR-AI-10 | Ask instead of guessing when the parse contradicts the traffic: “climb” to a level below the current one, or “descend” above it, returns clarify with the current level (“IGO6516 is at FL300. FL240 would be a descent, not a climb. Confirm?”). | Must |
 | FR-AI-11 | Generate the readback in code from validated commands with the official telephony (“IFLY 6516, climb flight level 360, turn left heading 270”), never from the model’s text. Say altitudes of 10,000 ft and above as flight levels and lower ones in feet; FR-CON-10 uses the same rule. | Must |
 | FR-AI-12 | Before executing, copy the traffic with the new targets applied and run conflict detection. If a pair appears that is not in the current conflict list, show “Creates a conflict with UAE511 in 2:10 (min 1.2 NM)” with Execute anyway and Cancel; otherwise execute at once. | Must |
@@ -343,8 +343,8 @@ Gemini and the rule parser return the same JSON shape, so the guardrails, the co
 | FR-AI-14 | Show a result card: transcript, normalised text, status, readback, source (Gemini model or rules), latency in ms, issues or the clarification question, and the parsed JSON in a collapsible block. Log the outcome in the event log. | Must |
 | FR-AI-15 | Speak the readback with the browser speech synthesis, behind an on/off toggle. | Should |
 | FR-AI-16 | Let the controller answer a clarification (“IndiGo 6516”) and complete the pending instruction with it. | Could |
-| FR-AI-17 | Save every command to the `command_log` table (section 11.2). `GET /api/ai/status` returns whether a key is set, the model, the working output mode, today’s command count and any rate-limit wait. | Must |
-| FR-AI-18 | In live mode, refuse every command: “Live aircraft can’t be instructed. Switch to Simulation.” The browser refuses first; the server also returns status rejected when the context mode is live, before parsing and without a `command_log` row. | Must |
+| FR-AI-17 | Save every command to the `command_log` table (section 11.2). `GET /api/ai/status` returns whether a key is set, the model, the working output mode, today’s command count and any rate-limit wait, as `{key_set, model, output_mode, commands_today, rate_limit_wait_s}`. `output_mode` is null until a request has worked; today starts at local midnight. | Must |
+| FR-AI-18 | In live mode, refuse every command: “Live aircraft can’t be instructed. Switch to Simulation.” The browser refuses first; the server also returns status rejected when the context mode is live, before parsing and without a `command_log` row (built in Phase 7 with the route, so it never accepted live commands). | Must |
 
 ### 9.2 Worked example
 
@@ -387,7 +387,7 @@ Theme: dark radar room, fixed in light and dark OS modes. Background `#061410`, 
 | `POST /api/command` | `{text, context}` (FR-AI-03) | `{id, status, callsign, commands, readback, issues, clarification, assumed_selected, source, fallback_reason, model, prompt_version, latency_ms, normalized}` |
 | `GET /api/ai/status` | none | FR-AI-17 fields |
 
-In the `/api/command` response, `id` is the `command_log` row id (null when nothing was logged) and `fallback_reason` is as in section 11.2. A further POST /api/command/outcome with {id, executed, safety_warning} records what happened to a parsed command (section 11.2). Invalid parameters return 400 with `{"error": "bad parameters"}`; unknown routes fall through to static files.
+In the `/api/command` response, `id` is the `command_log` row id (null when nothing was logged) and `fallback_reason` is as in section 11.2. A further POST /api/command/outcome with {id, executed, safety_warning} records what happened to a parsed command (section 11.2). It may be sent again to update the row; only a command with status ok can be marked executed or given a safety warning. Invalid parameters return 400 with `{"error": "bad parameters"}`; unknown routes fall through to static files.
 
 ### 10.3 External services
 
@@ -691,7 +691,7 @@ Readbacks use the official telephony; the parsers also accept the common names.
 
 ### E. Amendments
 
-Changes made on 1 Jan 2027, after the original Word version (`SRS.docx`). This file is the current specification.
+Changes made from 1 Jan 2027 on, after the original Word version (`SRS.docx`). This file is the current specification.
 
 | Change | Where |
 | --- | --- |
@@ -708,4 +708,9 @@ Changes made on 1 Jan 2027, after the original Word version (`SRS.docx`). This f
 | Clarify and rejected outcomes defined; bare levels are flight levels | FR-AI-09, 13.1, Appendix B |
 | Flight-level wording starts at 10,000 ft | FR-AI-11, Appendix B |
 | How phases without a test suite are checked | 13.1 |
+| A callsign that code can read in the text overrides one that Gemini dropped or swapped | FR-AI-09 |
+| Field names of `/api/ai/status` | FR-AI-17 |
+| Shape of the command context | FR-AI-03 |
+| The server-side live-mode refusal was built in Phase 7 | FR-AI-18 |
+| A command outcome can be sent again, and marks only ok commands as executed | 10.2 |
 | Diagrams redrawn in Mermaid; originals remain in `SRS.docx` | 3, 9 |

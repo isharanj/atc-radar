@@ -123,9 +123,10 @@ def save_command(conn, values):
 
 
 def save_outcome(conn, command_id, executed, safety_warning):
-    """Record what happened to a command (SRS 11.2). False if it is not one that could run."""
-    sql = "UPDATE command_log SET executed = ?, safety_warning = ? WHERE id = ? AND status = 'ok'"
-    return conn.execute(sql, (int(executed), int(safety_warning), command_id)).rowcount == 1
+    """Record what happened to a command (SRS 10.2). False if there is no such command, or if it
+    could not have run."""
+    sql = "UPDATE command_log SET executed = :ran, safety_warning = :warned WHERE id = :id AND (status = 'ok' OR NOT (:ran OR :warned))"
+    return conn.execute(sql, {"ran": int(executed), "warned": int(safety_warning), "id": command_id}).rowcount == 1
 
 
 def count_commands(conn, since):

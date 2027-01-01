@@ -75,7 +75,8 @@ output { min-width: 2ch; font-family: var(--mono); }
 
 /* Radar beside a 360 px panel */
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
-.scope { position: relative; min-height: 0; }
+.left { min-height: 0; display: flex; flex-direction: column; }
+.scope { position: relative; flex: 1; min-height: 0; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 .status, .legend {
@@ -102,6 +103,26 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .key-cyan { --key: var(--cyan); }
 .key-ground { --key: var(--dim); }
 .legend .key-ground::before { width: 4px; height: 4px; margin: 0 10px 2px 2px; border-radius: 50%; }
+
+/* Command bar and result card (SRS 9.1) */
+.command { flex: none; max-height: 45%; overflow-y: auto; padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--grid); }
+.command-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+#command-form { flex-wrap: nowrap; gap: 8px; margin-bottom: 8px; }
+#command-text { flex: 1; min-width: 0; font-family: var(--mono); }
+#command-mic[aria-pressed="true"] { color: var(--bg); background: var(--red); font-weight: 600; }
+#ai-status { margin-left: auto; font-size: 13px; }
+#command-hint { min-height: 1.4em; }
+.warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; padding: 8px 12px; border: 1px solid var(--amber); border-radius: 4px; }
+.warning p { flex: 1 1 260px; color: var(--amber); }
+.result { margin-top: 6px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--key, var(--dim)); border-radius: 4px; overflow-wrap: anywhere; }
+.result .badge { background: var(--key, var(--dim)); }
+.result[data-status="ok"] { --key: var(--green); }
+.result[data-status="clarify"] { --key: var(--amber); }
+.result[data-status="rejected"], .result[data-status="error"] { --key: var(--red); }
+.result ul { padding-left: 20px; }
+.result .facts { margin: 6px 0; }
+.result summary { min-height: 40px; line-height: 40px; cursor: pointer; color: var(--cyan); }
+.result pre { font: 13px/1.5 var(--mono); white-space: pre-wrap; }
 
 /* Side panel */
 .panel {
@@ -166,7 +187,8 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 @media (max-width: 899.98px) {
   body { height: auto; min-height: 100vh; }
   main { grid-template-columns: minmax(0, 1fr); }
-  .scope { height: max(420px, min(100vw, 75vh)); }
+  .scope { flex: none; height: max(420px, min(100vw, 75vh)); }
+  .command { max-height: none; }
   .panel { border-left: 0; border-top: 1px solid var(--grid); overflow: visible; }
   #log { max-height: 320px; }
 }

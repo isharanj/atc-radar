@@ -327,7 +327,8 @@ class ApiTest(unittest.TestCase):
         self.post("/api/command", self.command("climb"))  # clarify
         self.assertEqual(self.post("/api/command/outcome", {"id": 1, "executed": True, "safety_warning": True}), (200, {"ok": True}))
         good = {"id": 1, "executed": False, "safety_warning": False}
-        for wrong in [{"id": 2}, {"id": 3}, {"id": 0}, {"id": True}, {"id": "1"}, {"id": 2**70}, {"id": None}, {"executed": 1}, {"safety_warning": None}]:
+        self.assertEqual(self.post("/api/command/outcome", {**good, "id": 2})[0], 200)  # a clarify, truly not run
+        for wrong in [{"id": 2, "executed": True}, {"id": 2, "safety_warning": True}, {"id": 3}, {"id": 0}, {"id": True}, {"id": "1"}, {"id": 2**70}, {"id": None}, {"executed": 1}, {"safety_warning": None}]:
             with self.subTest(wrong):
                 self.assertEqual(self.post("/api/command/outcome", {**good, **wrong}), (400, {"error": "bad parameters"}))
         self.assertEqual(self.post("/api/command/outcome", [])[0], 400)
