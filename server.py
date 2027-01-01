@@ -3,19 +3,182 @@
 Serves the files in web/ and the JSON API on http://127.0.0.1:8000.
 Run it from any folder with: python server.py
 
-Phase 0 provides static files and GET /api/health. Later phases add the live
-data proxy, analytics API, command API and collector thread (SRS 10.2).
+Routes so far (SRS 10.2): static files, GET /api/health, and the live data
+proxy GET /api/adsblol and GET /api/opensky. The proxy exists because the feeds
+do not let a browser page call them directly. Later phases add the analytics
+API, command API and collector thread.
 
 Uses only the Python standard library (C-02).
 """
 
 import json
+import math
 import os
 import sys
+import threading
+import time
+from http.client import HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 from pipeline import config  # NFR-MNT-02: address and paths come from config
+
+
+# --- Live data proxy (FR-LIV-02, SRS 10.2) -----------------------------------
+
+
+class FeedError(Exception):
+    """A feed request failed. `status` is the HTTP status for the browser."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def request_json(url, *, timeout, data=None, token=None):
+    """Fetch url and return its body after checking that it is JSON.
+
+    Raises FeedError: 429 when rate limited, 504 when there is no answer, 502
+    for any other bad answer.
+    """
+    request = Request(url, data=data, headers={"User-Agent": config.USER_AGENT})
+    if token:
+        # Unredirected: a redirect to another host must not receive the token.
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            body = response.read()
+        json.loads(body)  # a Wi-Fi login page can answer 200 with HTML
+    except HTTPError as err:
+        err.close()
+        raise FeedError(429 if err.code == 429 else 502, f"feed returned HTTP {err.code}") from err
+    except (OSError, HTTPException) as err:  # OSError covers DNS, refusal and timeout
+        raise FeedError(504, "feed did not answer") from err
+    except ValueError as err:
+        raise FeedError(502, "feed did not return JSON") from err
+    return body
+
+
+class OpenSkyLogin:
+    """FR-LIV-10: optional OAuth2 client-credentials login for OpenSky."""
+
+    def __init__(self, client_id, client_secret):
+        self._form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
+        self._enabled = bool(client_id and client_secret)
+        self._lock = threading.Lock()
+        self._token = None
+        self._renew_at = 0.0  # also the earliest retry after a failed login
+
+    def token(self):
+        """A valid token, or None to use anonymous access."""
+        if not self._enabled:
+            return None
+        with self._lock:
+            if time.monotonic() >= self._renew_at:
+                self._log_in()
+            return self._token
+
+    def _log_in(self):
+        try:
+            body = request_json(
+                config.OPENSKY_TOKEN_URL, timeout=config.TOKEN_TIMEOUT_S, data=urlencode(self._form).encode("ascii")
+            )
+            reply = json.loads(body)
+            self._token = reply["access_token"]
+            self._renew_at = time.monotonic() + reply["expires_in"] - config.TOKEN_SPARE_S
+        except (FeedError, KeyError, TypeError):
+            self._give_up()
+
+    def reject(self, token):
+        """OpenSky refused this token: use anonymous access for a while."""
+        with self._lock:
+            if token == self._token:
+                self._give_up()
+
+    def _give_up(self):
+        self._token = None
+        self._renew_at = time.monotonic() + config.TOKEN_RETRY_S
+        # Never print the reply or the credentials (NFR-SEC-01).
+        print("OpenSky login failed; using anonymous access.", file=sys.stderr, flush=True)
+
+
+opensky_login = OpenSkyLogin(config.env("OPENSKY_CLIENT_ID"), config.env("OPENSKY_CLIENT_SECRET"))
+
+_cache = {}  # url -> (expiry on the monotonic clock, body)
+_cache_lock = threading.Lock()
+
+
+def cached(url, seconds, fetch):
+    """The stored body for url while it is fresh, otherwise fetch(url). Errors are not stored."""
+    with _cache_lock:
+        expiry, body = _cache.get(url, (0, None))
+    if time.monotonic() < expiry:
+        return body
+    body = fetch(url)
+    now = time.monotonic()
+    with _cache_lock:
+        for old in [key for key, (expiry, _) in _cache.items() if expiry <= now]:
+            del _cache[old]
+        _cache[url] = (now + seconds, body)
+    return body
+
+
+def read_numbers(query, limits):
+    """Read one number per name in limits, {name: (lowest, highest)} (NFR-SEC-04).
+
+    Raises ValueError if any is missing, repeated, not a number or out of range.
+    """
+    given = parse_qs(query)
+    numbers = []
+    for name, (low, high) in limits.items():
+        (text,) = given.get(name, ())
+        number = float(text)
+        if not low <= number <= high:  # also false for nan
+            raise ValueError(name)
+        numbers.append(number)
+    return numbers
+
+
+LAT = (-90, 90)
+LON = (-180, 180)
+
+
+def get_adsblol(query):
+    """GET /api/adsblol (FR-LIV-01): aircraft within dist NM of a point."""
+    lat, lon, dist = read_numbers(query, {"lat": LAT, "lon": LON, "dist": config.ADSBLOL_RADIUS_NM})
+    url = f"{config.ADSBLOL_URL}/lat/{lat:.4f}/lon/{lon:.4f}/dist/{math.ceil(dist)}"
+    return cached(url, config.ADSBLOL_CACHE_S, lambda u: request_json(u, timeout=config.FEED_TIMEOUT_S))
+
+
+def get_opensky(query):
+    """GET /api/opensky (FR-LIV-01): aircraft inside a latitude/longitude box."""
+    box = {"lamin": LAT, "lomin": LON, "lamax": LAT, "lomax": LON}
+    lamin, lomin, lamax, lomax = numbers = read_numbers(query, box)
+    if lamin >= lamax or lomin >= lomax:
+        raise ValueError("empty box")
+    url = config.OPENSKY_URL + "?" + urlencode({name: f"{n:.4f}" for name, n in zip(box, numbers)})
+    return cached(url, config.OPENSKY_CACHE_S, fetch_opensky)
+
+
+def fetch_opensky(url):
+    """Use the account if there is one, else anonymous access (FR-LIV-10)."""
+    token = opensky_login.token()
+    try:
+        return request_json(url, timeout=config.FEED_TIMEOUT_S, token=token)
+    except FeedError as err:
+        refused = isinstance(err.__cause__, HTTPError) and err.__cause__.code in (401, 403)
+        if not (token and refused):
+            raise
+    opensky_login.reject(token)
+    return request_json(url, timeout=config.FEED_TIMEOUT_S)
+
+
+FEED_ROUTES = {"/api/adsblol": get_adsblol, "/api/opensky": get_opensky}
+
+
+# --- HTTP server --------------------------------------------------------------
 
 
 class RadarHandler(SimpleHTTPRequestHandler):
@@ -37,20 +200,39 @@ class RadarHandler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(config.WEB_DIR), **kwargs)
 
     def do_GET(self):
-        if urlsplit(self.path).path == "/api/health":
+        url = urlsplit(self.path)
+        if url.path == "/api/health":
             self.send_json({"ok": True})  # SRS 10.2; live.js relies on it (FR-LIV-02)
+        elif url.path in FEED_ROUTES:
+            self.send_feed(FEED_ROUTES[url.path], url.query)
         else:
             super().do_GET()  # SRS 10.2: unknown routes fall through to static files
 
+    def send_feed(self, route, query):
+        """Answer with the feed's own JSON, or an error the browser can explain."""
+        try:
+            body = route(query)
+        except ValueError:
+            self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
+        except FeedError as err:
+            self.send_json({"error": str(err)}, err.status)
+        else:
+            self.send_body(body)
+
     def send_json(self, payload, status=200):
-        """Send payload as JSON that is never cached (SRS section 10)."""
-        body = json.dumps(payload).encode("utf-8")
+        self.send_body(json.dumps(payload).encode("utf-8"), status)
+
+    def send_body(self, body, status=200):
+        """Send JSON bytes that are never cached (SRS section 10)."""
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            self.close_connection = True  # the browser stopped waiting, e.g. after a source change
 
     def list_directory(self, path):
         """Return 404 instead of listing a folder's contents."""

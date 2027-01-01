@@ -8,13 +8,48 @@ settings in ai/config.py.
 Units are in the names: nm, ft, kt, s (seconds), deg.
 """
 
+import os
 from pathlib import Path
 
 # --- Server -----------------------------------------------------------------
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT_DIR / "web"
+ENV_FILE = ROOT_DIR / ".env"
 HOST = "127.0.0.1"  # NFR-SEC-04: reachable from this machine only
 PORT = 8000
+
+
+def env(name):
+    """One setting from the environment or .env (Appendix D); "" when unset.
+
+    Real environment variables win. Only the value asked for is returned, so
+    other secrets in .env are never kept in memory or logged (NFR-SEC-01).
+    """
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return ""
+    for line in lines:
+        key, equals, value = line.partition("=")
+        if equals and key.strip() == name:
+            return value.strip().strip("\"'")
+    return ""
+
+
+# --- Live feed proxy (SRS 6, 10.2 and 10.3) ---------------------------------
+ADSBLOL_URL = "https://api.adsb.lol/v2"
+ADSBLOL_RADIUS_NM = (1, 250)  # FR-LIV-01
+ADSBLOL_CACHE_S = 4
+OPENSKY_URL = "https://opensky-network.org/api/states/all"
+OPENSKY_CACHE_S = 8
+OPENSKY_TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"
+TOKEN_TIMEOUT_S = 8
+TOKEN_SPARE_S = 60  # FR-LIV-10: renew a token this long before it expires
+TOKEN_RETRY_S = 300  # after a failed login, stay anonymous this long
+FEED_TIMEOUT_S = 20
+USER_AGENT = "ATC-Radar-Simulator/1.0"
 
 # --- Airports (Appendix A) --------------------------------------------------
 # runway_hdg_deg is the main runway, approximate.

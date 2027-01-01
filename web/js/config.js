@@ -26,7 +26,7 @@ ATC.config = {
   // FR-RAD-02: selectable range -> ring spacing for FR-RAD-01, both in NM.
   RING_SPACING_NM: { 20: 5, 40: 10, 60: 10, 100: 20, 150: 25 },
   SPEEDS: [1, 2, 4, 8], // FR-RAD-10
-  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false },
+  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false, source: "adsblol" },
   STORAGE_KEY: "atc-radar-settings", // FR-RAD-13
 
   // FR-RAD-09 flight model (Appendix B).
@@ -69,6 +69,20 @@ ATC.config = {
     sim: { h: 5, v: 1000, look: 300 },
     live: { h: 3, v: 1000, look: 120 },
     OPTIONS: { h: [3, 5], v: [1000, 2000], look: [120, 180, 300] },
+  },
+
+  // Live feeds (SRS 6). Keys of SOURCES are also the proxy routes, /api/<key>.
+  LIVE: {
+    SOURCES: {
+      adsblol: { label: "adsb.lol", pollMs: 8000, url: "https://api.adsb.lol/v2" }, // FR-LIV-03
+      opensky: { label: "OpenSky", pollMs: 15000, url: "https://opensky-network.org/api/states/all" },
+    },
+    MAX_RADIUS_NM: 250, // FR-LIV-01
+    SHOW_FRAC: 1.05, // of range, FR-LIV-07
+    TRAIL_POINTS: 8, // FR-LIV-06
+    DROP_S: 60,
+    HEALTH_TIMEOUT_MS: 3000,
+    TIMEOUT_MS: 50000, // longer than the server's own login and feed timeouts together
   },
 
   // Conflict engine (SRS 5.3, 5.4).

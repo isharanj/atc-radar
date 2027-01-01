@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 2 (conflict detection and resolution) complete. Live data, analytics and commands are not built yet.
+**Status:** Phase 3 (live data) complete. Recording, analytics and commands are not built yet.
 
 ## Requirements
 
@@ -18,6 +18,8 @@ For education and demonstration only. It never instructs real aircraft.
 
 Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Never commit `.env`.
 
+Live data needs no account. To use an OpenSky account, also set `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET`.
+
 ## Run
 
 `python server.py`, then open http://localhost:8000
@@ -25,6 +27,8 @@ Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Never commit `.env`.
 ## Test
 
 `node tests/conflict.test.js`
+
+`python -m unittest tests.test_api`
 
 ## Documentation
 

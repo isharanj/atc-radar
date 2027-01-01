@@ -23,6 +23,11 @@
     return { x: x + Math.sin(hdg * RAD) * nm, y: y + Math.cos(hdg * RAD) * nm };
   }
 
+  /** SRS 5.1: latitude and longitude as NM east and north of the airport. */
+  function fromLatLon(airport, lat, lon) {
+    return { x: (lon - airport.lon) * 60 * Math.cos(airport.lat * RAD), y: (lat - airport.lat) * 60 };
+  }
+
   /** Heading that leads from point a to point b. */
   function bearing(a, b) {
     return norm360(Math.atan2(b.x - a.x, b.y - a.y) / RAD);
@@ -53,5 +58,13 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   }
 
-  ATC.geo = { RAD, norm360, angleDiff, project, bearing, distance, formatHeading, hundreds, formatLevel, formatTime };
+  /** A Date as the local time of day, hh:mm:ss. */
+  function formatClock(date) {
+    return [date.getHours(), date.getMinutes(), date.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+  }
+
+  ATC.geo = {
+    RAD, norm360, angleDiff, project, fromLatLon, bearing, distance,
+    formatHeading, hundreds, formatLevel, formatTime, formatClock,
+  };
 })();

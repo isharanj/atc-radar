@@ -1,6 +1,7 @@
-/* web/js/app.js: connects the page controls, the simulation and the radar.
+/* web/js/app.js: connects the page controls, the traffic and the radar.
  *
- * Flow: every animation frame advances the world, then draws it. Every 0.5 s,
+ * Traffic is the simulated world (sim.js) or the live feed (live.js).
+ * Flow: every animation frame advances the traffic, then draws it. Every 0.5 s,
  * and straight after any instruction, runConflictEngine() checks for conflicts
  * (conflict.js) and updates the cards and the log.
  *
@@ -21,6 +22,7 @@
       const saved = JSON.parse(localStorage.getItem(C.STORAGE_KEY)) || {};
       if (Object.hasOwn(C.AIRPORTS, saved.airport)) s.airport = saved.airport;
       if (Object.hasOwn(C.RING_SPACING_NM, saved.range)) s.range = Number(saved.range);
+      if (Object.hasOwn(C.LIVE.SOURCES, saved.source)) s.source = saved.source;
       if (C.SPEEDS.includes(saved.speed)) s.speed = saved.speed;
       if (Number.isInteger(saved.traffic) && saved.traffic >= C.TRAFFIC.MIN && saved.traffic <= C.TRAFFIC.MAX) s.traffic = saved.traffic;
       for (const k of ["lowFilter", "autoResolve"]) if (typeof saved[k] === "boolean") s[k] = saved[k];
@@ -43,6 +45,7 @@
 
   const settings = loadSettings();
   const world = ATC.sim.createWorld({ rangeNm: settings.range, traffic: settings.traffic });
+  const feed = ATC.live.createFeed();
   const radar = ATC.radar.createRadar($("radar"));
   const state = {
     mode: "sim", // "sim" | "live"
@@ -53,8 +56,8 @@
     log: [],
   };
 
-  /** Aircraft on the scope. Phase 3 returns the live feed's aircraft in live mode. */
-  const aircraft = () => (state.mode === "sim" ? world.aircraft : []);
+  /** Aircraft on the scope: simulated, or real ones moved on to this moment. */
+  const aircraft = () => (state.mode === "sim" ? world.aircraft : feed.aircraft());
   const selected = () => aircraft().find((a) => a.id === state.selectedId) || null;
 
   // ---- Conflict engine (FR-CON-05, FR-CON-12) ----------------------------
@@ -249,9 +252,9 @@
     return [s / 3600, (s / 60) % 60, s % 60].map((n) => String(Math.floor(n)).padStart(2, "0")).join(":");
   }
 
-  /** kind: predicted | lost | cleared | instruction | landed | mode */
+  /** Times are sim time, or the time of day in live mode. kind: predicted | lost | cleared | instruction | landed | mode */
   function logEvent(kind, text) {
-    state.log.unshift({ kind, text, time: clock(world.time) });
+    state.log.unshift({ kind, text, time: state.mode === "sim" ? clock(world.time) : geo.formatClock(new Date()) });
     state.log.length = Math.min(state.log.length, C.LOG_MAX);
     $("log").replaceChildren(
       ...state.log.map((e) => {
@@ -355,14 +358,32 @@
     $("stat-predicted").textContent = state.conflicts.filter((c) => !c.lost).length;
     $("stat-lost").textContent = state.conflicts.filter((c) => c.lost).length;
 
-    // FR-RAD-12. Phase 3 replaces the live text with the feed status.
+    // FR-RAD-12, FR-LIV-08
     $("status").textContent =
       state.mode === "sim"
         ? `SIMULATION · ${settings.speed}× · ${clock(world.time)}${state.paused ? " · PAUSED" : ""}`
-        : "LIVE · no feed connected (added in Phase 3)";
+        : `LIVE · ${feed.status()}`;
+    $("status").classList.toggle("problem", state.mode === "live" && feed.hasProblem());
   }
 
   // ---- Controls (FR-RAD-02, FR-RAD-10) -----------------------------------
+
+  /** Start the live feed afresh: on entering live mode or changing airport or source. */
+  function startFeed() {
+    feed.start({ source: settings.source, airport: C.AIRPORTS[settings.airport], rangeNm: settings.range });
+  }
+
+  function setSource(source) {
+    settings.source = source;
+    saveSettings();
+    if (state.mode !== "live") return;
+    resetConflicts();
+    select(null);
+    startFeed();
+    logEvent("mode", `Live source ${C.LIVE.SOURCES[source].label}`);
+    runConflictEngine();
+    updatePanel();
+  }
 
   function setMode(mode) {
     if (mode === state.mode) return;
@@ -370,6 +391,9 @@
     resetConflicts();
     select(null);
     for (const id of ["speed", "traffic", "pause", "inject", "auto-resolve"]) $(id).disabled = mode !== "sim";
+    $("source-field").hidden = mode !== "live";
+    if (mode === "live") startFeed();
+    else feed.stop();
     logEvent("mode", mode === "sim" ? "Switched to simulation" : "Switched to live");
     state.sep = { ...C.SEPARATION[mode] }; // FR-CON-06
     if (mode === "sim") settings.sep = state.sep;
@@ -386,6 +410,7 @@
     resetConflicts();
     select(null);
     world.seed();
+    if (state.mode === "live") startFeed();
     logEvent("mode", `Airport ${code}, ${C.AIRPORTS[code].name}`);
     runConflictEngine();
     updatePanel();
@@ -406,14 +431,17 @@
     fillSelect($("airport"), Object.entries(C.AIRPORTS).map(([code, a]) => [code, `${code} ${a.name}`]), settings.airport);
     fillSelect($("range"), Object.keys(C.RING_SPACING_NM).map((r) => [r, r + " NM"]), settings.range);
     fillSelect($("speed"), C.SPEEDS.map((s) => [s, s + "×"]), settings.speed);
+    fillSelect($("source"), Object.entries(C.LIVE.SOURCES).map(([key, s]) => [key, s.label]), settings.source);
     Object.assign($("traffic"), { min: C.TRAFFIC.MIN, max: C.TRAFFIC.MAX, value: settings.traffic });
     $("traffic-value").textContent = settings.traffic;
 
     $("airport").addEventListener("change", (e) => setAirport(e.target.value));
     $("range").addEventListener("change", (e) => {
       settings.range = world.rangeNm = Number(e.target.value);
+      feed.setRange(settings.range);
       saveSettings();
     });
+    $("source").addEventListener("change", (e) => setSource(e.target.value));
     $("speed").addEventListener("change", (e) => {
       settings.speed = Number(e.target.value);
       saveSettings();
@@ -491,7 +519,7 @@
       status: conflictStatus(),
       conflicts: state.conflicts,
       sepH: state.sep.h,
-      paused: state.paused,
+      paused: state.mode === "sim" && state.paused,
       now,
     });
     requestAnimationFrame(frame);
