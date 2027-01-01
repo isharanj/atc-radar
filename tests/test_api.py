@@ -268,7 +268,7 @@ class ApiTest(unittest.TestCase):
             "id": 1, "text": "IndiGo six five one six, climb flight level tree six zero", "normalized": "indigo 6516, climb fl 360",
             "source": "rules", "model": None, "prompt_version": None, "output_mode": None, "status": "ok", "callsign": "IGO6516",
             "readback": "IFLY 6516, climb flight level 360", "issues": "[]", "latency_ms": latency, "fallback_reason": None,
-            "executed": 0, "safety_warning": 0,
+            "executed": 0, "safety_warning": 0, "session": None,  # no session outside public mode (FR-PUB-07)
         })
 
     def test_clarify_and_rejected_are_logged_too(self):

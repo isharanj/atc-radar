@@ -193,3 +193,9 @@ canvas:focus-visible { outline-offset: -3px; } /* outside, the panels would cove
   .panel { border-left: 0; border-top: 1px solid var(--grid); overflow: visible; }
   #log { max-height: 320px; }
 }
+
+/* Public website only (SRS 10.4); made by js/site.js. */
+.privacy { margin-top: 4px; }
+.privacy a { color: var(--cyan); }
+.waking { position: fixed; left: 50%; bottom: 16px; z-index: 10; translate: -50% 0; max-width: calc(100vw - 32px); padding: 8px 16px; color: var(--amber); background: var(--panel); border: 1px solid var(--amber); border-radius: 4px; }
+.waking:empty { display: none; }

@@ -7,6 +7,8 @@ share one 8 s budget (FR-AI-07):
   HTTP 5xx                   one more try after 1 s
   anything else              GeminiError at once; the caller then uses the rules
 
+In public mode every request counts towards a daily budget (FR-PUB-06).
+
 The API key travels only in a request header (NFR-SEC-01). Messages and errors made
 here are fixed words, an HTTP status or Google's own error codes. They never contain
 the text of an exception or a reply, because either could quote the key.
@@ -195,6 +197,8 @@ class Gemini:
         self._modes = {}  # model -> output mode that worked
         self._refused_key = None
         self._wait_until = 0.0
+        self._day, self._sent = None, 0  # HTTP requests sent on that day (FR-PUB-06)
+        self._count_lock = threading.Lock()
 
     def status(self):
         """The Gemini part of GET /api/ai/status (FR-AI-17)."""
@@ -207,6 +211,26 @@ class Gemini:
 
     def wait_s(self):
         return max(0, math.ceil(self._wait_until - time.monotonic()))
+
+    def budget_used_up(self):
+        """FR-PUB-06: no more requests today? Never true outside public mode."""
+        budget = config.daily_budget()
+        with self._count_lock:
+            return budget is not None and self._sent_today() >= budget
+
+    def _sent_today(self):
+        day = (time.time() + config.DAY_UTC_OFFSET_S) // 86_400
+        if day != self._day:
+            self._day, self._sent = day, 0
+        return self._sent
+
+    def _count_request(self):
+        """Count one HTTP request, or raise if the day's budget has none left."""
+        budget = config.daily_budget()
+        with self._count_lock:
+            if budget is not None and self._sent_today() >= budget:
+                raise GeminiError("daily_limit", "daily budget used up")
+            self._sent += 1
 
     def ask(self, text):
         """Send one prompt. Returns (the model's text, output mode), or raises GeminiError."""
@@ -223,6 +247,7 @@ class Gemini:
         mode = self._modes.get(model, MODES[0])
         may_repeat = True
         while True:
+            self._count_request()
             status, body, headers = exchange_before(deadline, model, key, request_body(mode, text))
             if status == 200:
                 self._modes[model] = mode

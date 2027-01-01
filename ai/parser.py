@@ -133,7 +133,7 @@ def parse_command(text, context):
         checked = schema.validate(keep_callsign(parse, normalised, aircraft), normalised, aircraft, selected)
     except (GeminiError, ValueError) as err:
         reason = err.reason if isinstance(err, GeminiError) else "error"
-        if reason == "no_key":  # Gemini had no part in this
+        if reason in ("no_key", "daily_limit"):  # Gemini had no part in this
             used["model"] = used["prompt_version"] = None
         else:
             log.warning("Gemini: %s, using the rules", err if isinstance(err, GeminiError) else "answer does not fit the schema")
@@ -154,12 +154,12 @@ def refuse_live():
     }
 
 
-def handle(text, context):
-    """The answer to POST /api/command."""
+def handle(text, context, session=None):
+    """The answer to POST /api/command. session is logged in public mode only (FR-PUB-07)."""
     if context["mode"] == "live":
         return refuse_live()
     result = parse_command(text, context)
-    row = {**result, "ts": time.time(), "issues": json.dumps(result["issues"])}
+    row = {**result, "ts": time.time(), "issues": json.dumps(result["issues"]), "session": session}
     try:
         with closing(db.connect()) as conn, conn:
             command_id = db.save_command(conn, row)
@@ -169,17 +169,20 @@ def handle(text, context):
     return {"id": command_id, **{name: result[name] for name in ANSWER_FIELDS}}
 
 
-def record_outcome(body):
+def record_outcome(body, session=None):
     """POST /api/command/outcome: {id, executed, safety_warning}. Raises ValueError if it does not fit a command."""
     need(isinstance(body, dict))
     command_id, flags = body.get("id"), (body.get("executed"), body.get("safety_warning"))
     need(type(command_id) is int and 1 <= command_id <= ID_MAX and all(isinstance(f, bool) for f in flags))
     with closing(db.connect()) as conn, conn:
-        need(db.save_outcome(conn, command_id, *flags))
+        need(db.save_outcome(conn, command_id, *flags, session))
 
 
 def status():
     """GET /api/ai/status (FR-AI-17). Today starts at midnight on this computer."""
     midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     with closing(db.connect()) as conn:
-        return {**gemini.status(), "commands_today": db.count_commands(conn, midnight)}
+        answer = {**gemini.status(), "commands_today": db.count_commands(conn, midnight)}
+    if config.daily_budget() is not None:  # public mode only
+        answer["daily_limit_reached"] = gemini.budget_used_up()
+    return answer

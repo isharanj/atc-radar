@@ -8,7 +8,7 @@ so a key added to .env works without a restart. It is never stored here.
 import re
 from pathlib import Path
 
-from pipeline.config import ROOT_DIR, env
+from pipeline.config import ROOT_DIR, env, public
 
 # --- Parser mode (FR-AI-07) ----------------------------------------------------------
 # "gemini-first": Gemini reads every command; the rules answer if it cannot.
@@ -24,10 +24,21 @@ RETRY_DELAY_S = 1  # before the one retry after a 5xx
 RATE_LIMIT_WAIT_S = 30  # chosen: after a 429 that gives no waiting time
 RATE_LIMIT_WAIT_MAX_S = 3_600  # chosen
 REPLY_MAX_BYTES = 200_000  # chosen: a parse is under 1 KB
+DAILY_BUDGET = 400  # FR-PUB-06; Google's own free limit is 500
+DAY_UTC_OFFSET_S = -8 * 3_600  # Google counts days in Pacific time; summer time is ignored
 
 
 def api_key():
     return env("GEMINI_API_KEY")
+
+
+def daily_budget():
+    """FR-PUB-06: HTTP requests to Gemini per day, or None for no limit, as outside public mode."""
+    if not public():
+        return None
+    if env("AI_ENABLED").lower() in ("0", "false", "no", "off"):
+        return 0
+    return max(0, int(env("GEMINI_DAILY_BUDGET") or DAILY_BUDGET))
 
 
 def model():

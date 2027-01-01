@@ -39,6 +39,39 @@ def env(name):
     return ""
 
 
+# --- Public mode (SRS 10.4). None of this is used without PUBLIC=1. ----------
+
+
+def public():
+    """Is this the public website? Off unless the environment says so."""
+    return env("PUBLIC").lower() in ("1", "true", "yes", "on")
+
+
+PUBLIC_HOST = "0.0.0.0"  # FR-PUB-01
+PUBLIC_PORT = 10_000  # if PORT is not set; Render's own default
+# FR-PUB-02. Set by Render's edge. Not X-Forwarded-For: Render is reported to keep what the
+# client wrote there, so its first entry can be forged (SRS 12.2).
+CLIENT_IP_HEADER = "CF-Connecting-IP"
+COMMAND_LIMITS = ((10, 60), (100, 86_400))  # FR-PUB-05: (requests, seconds) per client
+FEED_LIMITS = ((20, 60),)
+CLIENTS_MAX = 10_000  # chosen: addresses remembered, so that forged ones cannot fill the memory
+PUBLIC_AIRPORT = "VIDP"  # FR-PUB-03
+PUBLIC_DAYS = 7
+PUBLIC_REPORT_DAYS = (0, 1, 7)  # the choices on the dashboard
+PUBLIC_FEED_NM = 158  # FR-PUB-08: 105% of the largest radar range
+SOCKET_TIMEOUT_S = 15  # FR-PUB-09
+CONNECTIONS_MAX = 64
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:; "
+        "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
 # --- Database (SRS 11.2, FR-PIP-10) ------------------------------------------
 DB_TIMEOUT_S = 10  # how long a write waits for another process's write
 

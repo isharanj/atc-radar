@@ -11,6 +11,9 @@ a background thread, reported at GET /api/collector. GET /api/analytics/airports
 controller instruction, POST /api/command/outcome records what became of it, and
 GET /api/ai/status describes the parser.
 
+With PUBLIC=1 the same server is a public website (SRS 10.4). Then RadarServer.site is
+a PublicSite (public.py); otherwise it is None and none of its rules apply.
+
 Uses only the Python standard library (C-02).
 """
 
@@ -31,6 +34,7 @@ from ai import parser as ai_parser
 from pipeline import analytics, config, db  # NFR-MNT-02: address and paths come from config
 from pipeline.collector import Collector, airport_codes, interval_seconds
 from pipeline.feeds import FeedError, adsblol_url, request_json
+from public import PublicSite, client_key, read_session
 
 
 # --- Live data proxy (FR-LIV-02, SRS 10.2) -----------------------------------
@@ -156,34 +160,36 @@ FEED_ROUTES = {"/api/adsblol": get_adsblol, "/api/opensky": get_opensky}
 # --- Analytics (FR-ANA-06, FR-ANA-07, SRS 10.2) ---------------------------------
 
 
-def read_report(query):
+def read_report(query, site):
     """The report for airport, days and cell. Raises ValueError if one is missing or wrong."""
     given = parse_qs(query)
     (code,), (days,), (cell,) = (given.get(name, ()) for name in ("airport", "days", "cell"))
     days, cell = int(days), int(cell)
     if code not in config.AIRPORTS or not 0 <= days <= config.REPORT_DAYS_MAX or cell not in config.REPORT_CELLS_NM:
         raise ValueError("report options")
+    if site:
+        return site.report(code, days, cell)  # FR-PUB-04
     with closing(db.connect()) as conn:
         return analytics.build_report(conn, code, days, cell)
 
 
-def get_airports(query):
+def get_airports(query, site=None):
     """GET /api/analytics/airports"""
-    with closing(db.connect()) as conn:
+    with closing(site.read_only() if site else db.connect()) as conn:
         return {"body": json.dumps(analytics.airports_with_data(conn))}
 
 
-def get_report(query):
+def get_report(query, site=None):
     """GET /api/analytics/report"""
-    return {"body": json.dumps(read_report(query))}
+    return {"body": json.dumps(read_report(query, site))}
 
 
-def get_export(query):
+def get_export(query, site=None):
     """GET /api/analytics/export: one report table as a CSV download."""
     (table,) = parse_qs(query).get("table", ())
     if table not in analytics.REPORT_TABLES:
         raise ValueError("table")
-    report = read_report(query)
+    report = read_report(query, site)
     return {"body": analytics.to_csv(report["tables"][table]), "filename": analytics.csv_name(report, table)}
 
 
@@ -196,14 +202,14 @@ ANALYTICS_ROUTES = {
 # --- Commands (FR-AI-03, FR-AI-17, SRS 10.2) --------------------------------------
 
 
-def post_command(body):
+def post_command(body, session=None):
     """POST /api/command"""
-    return ai_parser.handle(*ai_parser.read_request(body))
+    return ai_parser.handle(*ai_parser.read_request(body), session)
 
 
-def post_outcome(body):
+def post_outcome(body, session=None):
     """POST /api/command/outcome"""
-    ai_parser.record_outcome(body)
+    ai_parser.record_outcome(body, session)
     return {"ok": True}
 
 
@@ -233,9 +239,19 @@ class RadarHandler(SimpleHTTPRequestHandler):
         # never reachable from the browser.
         super().__init__(*args, directory=str(config.WEB_DIR), **kwargs)
 
+    def setup(self):
+        if self.server.site:
+            self.timeout = config.SOCKET_TIMEOUT_S  # FR-PUB-09: for each read and write
+        super().setup()
+
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == "/api/health":
+        site = self.server.site
+        if self.over_limit(url.path):
+            return
+        if site and site.page(url.path):
+            self.send_body(site.page(url.path), content_type="text/html; charset=utf-8")
+        elif url.path == "/api/health":
             self.send_json({"ok": True})  # SRS 10.2; live.js relies on it (FR-LIV-02)
         elif url.path == "/api/collector":
             self.send_json(collector.status())  # FR-PIP-08
@@ -249,15 +265,38 @@ class RadarHandler(SimpleHTTPRequestHandler):
             super().do_GET()  # SRS 10.2: unknown routes fall through to static files
 
     def do_POST(self):
-        route = COMMAND_ROUTES.get(urlsplit(self.path).path)
+        path = urlsplit(self.path).path
+        route = COMMAND_ROUTES.get(path)
+        if self.over_limit(path):
+            return
         if route:
-            self.answer(lambda: route(self.read_json()))
+            self.answer(lambda: self.run_command(route, self.read_json()))
         else:
-            # Closing with the body unread makes Windows reset the connection, which can overtake the answer.
-            length = self.headers.get("Content-Length", "")
-            if length.isdecimal():
-                self.rfile.read(min(int(length), ai_config.BODY_DISCARD_BYTES))
+            self.discard_body()
             self.send_json({"error": "not found"}, 404)
+
+    def run_command(self, route, body):
+        # FR-PUB-07: the log gets the browser's random id, never an address.
+        return route(body, read_session(body)) if self.server.site else route(body)
+
+    def discard_body(self):
+        """Closing with the body unread makes Windows reset the connection, which can overtake the answer."""
+        length = self.headers.get("Content-Length", "")
+        if length.isdecimal():
+            self.rfile.read(min(int(length), ai_config.BODY_DISCARD_BYTES))
+
+    def over_limit(self, path):
+        """FR-PUB-05: answer 429 and return True if this client has asked too often."""
+        site = self.server.site
+        limiter = site and site.limiters.get(path)
+        wait = limiter.wait_s(client_key(self.headers, self.client_address[0])) if limiter else 0
+        if not wait:
+            return False
+        self.discard_body()
+        again = f"{wait} s" if wait < 120 else f"{wait // 60} min" if wait < 7_200 else f"{wait // 3_600} h"
+        message = f"Too many requests: {limiter.rule}. Try again in {again}."
+        self.send_json({"error": message}, 429, {"Retry-After": str(wait)})
+        return True
 
     def read_json(self):
         """The request body as JSON. Raises ValueError if it is too big or wrong (NFR-SEC-04)."""
@@ -289,17 +328,27 @@ class RadarHandler(SimpleHTTPRequestHandler):
     def send_feed(self, route, query):
         """Answer with the feed's own JSON, or an error the browser can explain."""
         try:
-            body = route(query)
+            if self.server.site:
+                body, compressed = self.server.site.feed(urlsplit(self.path).path, parse_qs(query, keep_blank_values=True), route)
+            else:
+                body = route(query)
         except ValueError:
             self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
         except FeedError as err:
             self.send_json({"error": str(err)}, err.status)
         else:
-            self.send_body(body)
+            if self.server.site and "gzip" in self.headers.get("Accept-Encoding", ""):
+                self.send_body(compressed, headers={"Content-Encoding": "gzip"})
+            else:
+                self.send_body(body)
 
     def send_analytics(self, route, query):
+        site = self.server.site
+        if site and not site.ready:  # FR-PUB-03
+            self.send_json({"error": "The demo data is being prepared. Try again in a minute."}, 503)
+            return
         try:
-            answer = route(query)
+            answer = route(query, site)
         except ValueError:
             self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
         except sqlite3.Error as err:
@@ -308,13 +357,15 @@ class RadarHandler(SimpleHTTPRequestHandler):
         else:
             self.send_body(answer["body"].encode("utf-8"), filename=answer.get("filename"))
 
-    def send_json(self, payload, status=200):
-        self.send_body(json.dumps(payload).encode("utf-8"), status)
+    def send_json(self, payload, status=200, headers=None):
+        self.send_body(json.dumps(payload).encode("utf-8"), status, headers=headers)
 
-    def send_body(self, body, status=200, filename=None):
+    def send_body(self, body, status=200, filename=None, content_type="application/json", headers=None):
         """Send JSON bytes, or a CSV download when filename is given. Never cached (SRS section 10)."""
         self.send_response(status)
-        self.send_header("Content-Type", "text/csv; charset=utf-8" if filename else "application/json")
+        self.send_header("Content-Type", "text/csv; charset=utf-8" if filename else content_type)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(body)))
@@ -324,6 +375,19 @@ class RadarHandler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
         except ConnectionError:
             self.close_connection = True  # the browser stopped waiting, e.g. after a source change
+
+    def end_headers(self):
+        if self.server.site:  # FR-PUB-09: on every answer, files and errors too
+            for name, value in config.SECURITY_HEADERS.items():
+                self.send_header(name, value)
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        """In public mode, a line without the client's address (FR-PUB-07), and none for health checks."""
+        if not self.server.site:
+            super().log_message(format, *args)
+        elif getattr(self, "path", "") != "/api/health":
+            print((format % args).encode("ascii", "backslashreplace").decode(), file=sys.stderr, flush=True)
 
     def list_directory(self, path):
         """Return 404 instead of listing a folder's contents."""
@@ -335,6 +399,36 @@ class RadarServer(ThreadingHTTPServer):
     # On Windows, address reuse lets a second server silently share the port.
     allow_reuse_address = os.name != "nt"
     request_queue_size = config.CONNECTION_QUEUE
+    BUSY = b'HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 5\r\n\r\n{"error": "The server is busy. Try again in a moment."}'
+
+    def __init__(self, address, handler, site=None):
+        self.site = site  # a PublicSite in public mode
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        """FR-PUB-09: in public mode, answer 503 when all connection slots are taken."""
+        if not self.site:
+            super().process_request(request, client_address)
+        elif self.site.slots.acquire(blocking=False):
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self.site.slots.release()  # no thread was started to do it
+                raise
+        else:
+            try:
+                request.settimeout(1)
+                request.sendall(self.BUSY)
+            except OSError:
+                pass  # the client has gone
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if self.site:
+                self.site.slots.release()
 
 
 def main():
@@ -343,12 +437,20 @@ def main():
     parser.add_argument("--collect", type=airport_codes, metavar="CODES", help="record these airports, e.g. EGLL,OMDB")
     parser.add_argument("--interval", type=interval_seconds, default=config.COLLECT_INTERVAL_S, help="seconds between recordings")
     args = parser.parse_args()
+    host, port, site = config.HOST, config.PORT, None
+    if config.public():
+        if args.collect:
+            parser.error("--collect is not available with PUBLIC=1")  # FR-PUB-04
+        host, port, site = config.PUBLIC_HOST, int(config.env("PORT") or config.PUBLIC_PORT), PublicSite()  # FR-PUB-01
     try:
-        server = RadarServer((config.HOST, config.PORT), RadarHandler)
+        server = RadarServer((host, port), RadarHandler, site)
     except OSError as err:
-        sys.exit(f"Cannot listen on {config.HOST}:{config.PORT}: {err}")
+        sys.exit(f"Cannot listen on {host}:{port}: {err}")
     with server:
-        print(f"ATC radar running at http://{config.HOST}:{config.PORT} (Ctrl+C to stop)", flush=True)
+        if site:
+            site.reset_database()  # before the first request is accepted
+            threading.Thread(target=site.make_demo_data, name="demo data", daemon=True).start()
+        print(f"ATC radar running at http://{host}:{port} (Ctrl+C to stop)", flush=True)
         if args.collect:  # FR-PIP-01
             collector = Collector(args.collect, interval_s=args.interval)
             collector.start()

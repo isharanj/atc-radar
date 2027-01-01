@@ -1,11 +1,11 @@
 <!-- docs/traceability.md: where each requirement of SRS.md is implemented and what checks it (Phase 10). -->
 # Traceability
 
-All 99 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every functional requirement and constraint is implemented. Of the quality requirements, NFR-PER-03 has an amended target and NFR-POR-01 has not been checked on macOS.
+All 110 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every functional requirement and constraint is implemented. Of the quality requirements, NFR-PER-03 has an amended target and NFR-POR-01 has not been checked on macOS.
 
 **Browser check** means that no automated test covers it. It was checked with a script that drove headless Chrome, or ran the same JavaScript in Node with a fake feed. That script is not part of this project, so check these by hand after a change; the steps in SRS 13.3 cover the main ones.
 
-27 functional requirements have only a browser check: FR-RAD-01, FR-RAD-02, FR-RAD-03, FR-RAD-04, FR-RAD-05, FR-RAD-06, FR-RAD-07, FR-RAD-08, FR-RAD-10, FR-RAD-11, FR-RAD-12, FR-RAD-13, FR-RAD-14, FR-CON-06, FR-CON-11, FR-CON-12, FR-CON-13, FR-LIV-03, FR-LIV-04, FR-LIV-05, FR-LIV-06, FR-LIV-07, FR-ANA-10, FR-AI-01, FR-AI-02, FR-AI-14, FR-AI-15.
+28 functional requirements have only a browser check: FR-RAD-01, FR-RAD-02, FR-RAD-03, FR-RAD-04, FR-RAD-05, FR-RAD-06, FR-RAD-07, FR-RAD-08, FR-RAD-10, FR-RAD-11, FR-RAD-12, FR-RAD-13, FR-RAD-14, FR-CON-06, FR-CON-11, FR-CON-12, FR-CON-13, FR-LIV-03, FR-LIV-04, FR-LIV-05, FR-LIV-06, FR-LIV-07, FR-ANA-10, FR-AI-01, FR-AI-02, FR-AI-14, FR-AI-15, FR-PUB-11.
 
 ## Constraints (SRS 2.4)
 
@@ -122,6 +122,22 @@ All 99 requirements of [SRS.md](../SRS.md), checked on 1 January 2027. Every fun
 | FR-AI-17 | Must | Yes | [pipeline/db.py](../pipeline/db.py): `save_command`, `count_commands`; [ai/parser.py](../ai/parser.py): `handle`, `status` | test_api: `test_command_answer_and_log`, `test_ai_status` |
 | FR-AI-18 | Must | Yes | [web/js/command.js](../web/js/command.js): `refuse`; [ai/parser.py](../ai/parser.py): `refuse_live` | test_api: `test_live_mode_is_refused_and_not_logged`; Browser check |
 
+## Public mode (SRS 10.4)
+
+| Requirement | Priority | Implemented | File and function | Checked by |
+| --- | --- | --- | --- | --- |
+| FR-PUB-01 | Must | Yes | [server.py](../server.py): `main`; [pipeline/config.py](../pipeline/config.py): `PUBLIC_HOST`, `PUBLIC_PORT`, `public` | test_public: `test_port_and_address_from_the_environment`, `test_laptop_mode_has_none_of_this` |
+| FR-PUB-02 | Must | Yes | [public.py](../public.py): `client_key`; [pipeline/config.py](../pipeline/config.py): `CLIENT_IP_HEADER` | test_public: `test_the_client_address`, `test_a_forged_forwarded_address_does_not_avoid_the_limit`, `test_made_up_addresses_do_not_fill_the_memory` |
+| FR-PUB-03 | Must | Yes | [public.py](../public.py): `reset_database`, `make_demo_data`, `holds_own_data` | test_public: `test_analytics_wait_for_the_demo_data`, `test_restart_clears_public_data_only`, `test_recordings_are_never_deleted`, `test_database_from_before_the_session_column` |
+| FR-PUB-04 | Must | Yes | [server.py](../server.py): `main`, `read_report`; [public.py](../public.py): `report`, `read_only` | test_public: `test_recording_is_refused`, `test_analytics_cannot_write`, `test_analytics_wait_for_the_demo_data` |
+| FR-PUB-05 | Must | Yes | [public.py](../public.py): `Limiter`; [server.py](../server.py): `over_limit` | test_public: `test_ten_commands_per_minute`, `test_hundred_commands_per_day`, `test_twenty_live_requests_per_minute_for_both_feeds_together`, `test_retry_after_header` |
+| FR-PUB-06 | Must | Yes | [ai/gemini.py](../ai/gemini.py): `budget_used_up`, `_count_request`; [ai/config.py](../ai/config.py): `daily_budget`; [web/js/command.js](../web/js/command.js): `sourceLabel` | test_public: `test_budget_counts_requests_and_then_the_rules_answer`, `test_retries_count_too`, `test_budget_starts_again_each_day`, `test_ai_can_be_switched_off`; Browser check (wording on the card) |
+| FR-PUB-07 | Must | Yes | [public.py](../public.py): `read_session`; [server.py](../server.py): `run_command`, `log_message`; [pipeline/db.py](../pipeline/db.py): `save_command`, `save_outcome`; [web/js/site.js](../web/js/site.js): `sessionId` | test_public: `test_no_address_is_stored_or_logged`, `test_a_session_is_needed`, `test_outcome_needs_the_same_session` |
+| FR-PUB-08 | Must | Yes | [public.py](../public.py): `feed_query`, `feed`; [web/js/live.js](../web/js/live.js): `requestPublic` | test_public: `test_only_listed_airports`, `test_every_airport_is_asked_for_the_largest_range`, `test_visitors_share_one_request`, `test_a_failure_is_shared_for_a_moment` |
+| FR-PUB-09 | Must | Yes | [server.py](../server.py): `end_headers`, `setup`, `process_request`; [pipeline/config.py](../pipeline/config.py): `SECURITY_HEADERS` | test_public: `test_security_headers_on_every_answer`, `test_pages_fit_the_policy`, `test_a_silent_connection_is_closed`, `test_connection_cap` |
+| FR-PUB-10 | Must | Yes | [web/js/site.js](../web/js/site.js): `addPrivacyNotice`; [public.py](../public.py): `_public_page` | test_public: `test_pages_fit_the_policy`; Browser check |
+| FR-PUB-11 | Must | Yes | [web/js/site.js](../web/js/site.js): `request`, `timeout` | Browser check |
+
 ## Quality requirements (SRS 12)
 
 Measured on a laptop with an Intel i7-1165G7, Windows 11 and Chrome 159.
@@ -136,7 +152,7 @@ Measured on a laptop with an Intel i7-1165G7, Windows 11 and Chrome 159.
 | NFR-SEC-01 | Met | Real key not found in any page, script, API answer, server log, database or git object | [ai/gemini.py](../ai/gemini.py): `exchange`; [pipeline/config.py](../pipeline/config.py): `env` | test_api: `test_secrets_stay_out_of_logs_and_answers`; test_gemini: `test_reply_that_quotes_the_key_is_not_logged`, `test_key_does_not_follow_a_redirect` |
 | NFR-SEC-02 | Met | 0 unsafe executions in 107 + 15 cases on Gemini 3.1. Prompt version 5 has not been run on 3.5 yet | [ai/schema.py](../ai/schema.py): `validate` | test_schema: `test_never_runs`, `test_all_or_nothing`; ai/evals/report.md |
 | NFR-SEC-03 | Met | 4 injection cases, none runs | [ai/parser.py](../ai/parser.py): `build_prompt`; [ai/gemini.py](../ai/gemini.py): `request_body` | test_gemini: `test_transcript_is_inside_delimiters`, `test_transcript_cannot_close_its_delimiter`, `test_obedient_model_cannot_pass_the_guardrails` |
-| NFR-SEC-04 | Met | 300 characters, 16 KB, 127.0.0.1 | [ai/parser.py](../ai/parser.py): `read_request`; [server.py](../server.py): `read_json`, `read_numbers`; [pipeline/config.py](../pipeline/config.py): `HOST` | test_api: `test_size_limits`, `test_bad_parameters_return_400`, `test_analytics_bad_parameters` |
+| NFR-SEC-04 | Met | 300 characters, 16 KB, 127.0.0.1 outside public mode | [ai/parser.py](../ai/parser.py): `read_request`; [server.py](../server.py): `read_json`, `read_numbers`; [pipeline/config.py](../pipeline/config.py): `HOST` | test_api: `test_size_limits`, `test_bad_parameters_return_400`, `test_analytics_bad_parameters` |
 | NFR-SEC-05 | Met | No innerHTML or similar call in web/ | [web/js/app.js](../web/js/app.js): `element`; [web/js/analytics.js](../web/js/analytics.js): `element` | Source scan |
 | NFR-REL-01 | Met | HTTP 429, no network and damaged records each give a status message | [pipeline/collector.py](../pipeline/collector.py): `Collector`; [web/js/live.js](../web/js/live.js): `request` | test_pipeline: `test_keeps_running_through_errors`, `test_damaged_items_are_counted_not_fatal`; Browser check |
 | NFR-REL-02 | Met | 8 s budget holds even for a slow trickle of bytes | [ai/gemini.py](../ai/gemini.py): `exchange_before`; [ai/parser.py](../ai/parser.py): `parse_command` | test_gemini: `test_timeout_falls_back_at_once`, `test_slow_trickle_does_not_extend_the_budget`, `test_no_connection` |

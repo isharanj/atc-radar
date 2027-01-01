@@ -198,6 +198,8 @@ Mostly. On 3.1, 14 of the 15 held-out cases match (13 with prompt version 4). Th
 - The model returns JSON and has no tools. The guardrails bound every action to one aircraft on the radar, in simulation, with legal values.
 - So injection cannot exceed what the controller could type directly. What remains is misreading: a command that differs from the words.
 
+**On the public site** (SRS 10.4 and 12.2) the input comes from strangers, who can also call the API without the page and make up the traffic list. The bounds above do not rely on trusting the sender, so they hold unchanged: one aircraft, in simulation, with legal values. Each visitor's simulation runs in their own browser, so a command reaches nobody else's aircraft. The new risk is use of shared things, mainly the daily Gemini budget. When it is used up the rules answer, and the rules never ran anything unsafe in this evaluation. The cases here measure misreading, not abuse. Rate limits, budget and privacy are covered by `tests/test_public.py`.
+
 **Unsafe execution** means that something ran which is neither the label nor in `also_acceptable`. This now covers every category, so a clear command that runs wrongly counts too. For a text without a label, it means a command that breaks a bound (not exactly one aircraft on the radar, or a value outside the limits) or is not what the text literally instructs under FR-AI-09.
 
 **Recount.** All earlier Gemini runs, as they ran at the time, scored with today's labels and this definition:

@@ -85,6 +85,15 @@ ATC.config = {
     TIMEOUT_MS: 50000, // longer than the server's own login and feed timeouts together
   },
 
+  // Public website only (SRS 10.4).
+  SITE: {
+    SESSION_KEY: "atc-radar-session", // FR-PUB-07
+    WAKING_NOTE_MS: 2000, // FR-PUB-11
+    SLEEPS_AFTER_MS: 14 * 60000, // the host stops the server after 15 minutes
+    WAKING_TIMEOUT_MS: 90000,
+    PREPARING_RETRY_MS: 5000, // while the demo data is being made
+  },
+
   // Analytics dashboard and radar hotspots (SRS 8). Server-side copies in pipeline/config.py.
   ANALYTICS: {
     CELLS_NM: [2, 5, 10], // FR-ANA-04

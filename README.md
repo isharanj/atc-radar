@@ -14,7 +14,7 @@ It uses only the Python standard library and plain HTML, CSS and JavaScript. The
 - **Commands:** "IndiGo 6516, climb flight level 360 and turn left heading 270", typed or spoken, with a spoken readback.
 - **Analytics:** recorded or synthetic traffic in SQLite, with a dashboard of hotspots, busy hours and risky altitudes.
 
-**Contents:** [Run it](#run-it) · [Use it](#use-it) · [Demo](#demo) · [Architecture](#architecture) · [Conflict algorithm](#conflict-algorithm) · [Data pipeline](#data-pipeline) · [AI commands](#ai-commands) · [Threat model](#threat-model) · [Evaluation](#evaluation) · [Tests](#tests) · [Limitations](#limitations) · [Future work](#future-work) · [Viva questions](#viva-questions)
+**Contents:** [Run it](#run-it) · [Use it](#use-it) · [Demo](#demo) · [Architecture](#architecture) · [Conflict algorithm](#conflict-algorithm) · [Data pipeline](#data-pipeline) · [AI commands](#ai-commands) · [Threat model](#threat-model) · [Public site](#public-site) · [Privacy](#privacy) · [Evaluation](#evaluation) · [Tests](#tests) · [Limitations](#limitations) · [Future work](#future-work) · [Viva questions](#viva-questions)
 
 ## Run it
 
@@ -35,6 +35,8 @@ Commands work without an API key, through the built-in rules. To let Gemini read
 | `GEMINI_MODEL` | Default `gemini-3.5-flash-lite` |
 | `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` | Optional OpenSky account |
 | `ATC_DB` | Another database file than `data/atc.db` |
+
+The settings of the public website are under [Public site](#public-site). Without `PUBLIC=1` they do nothing.
 
 **What leaves your computer.** Live mode and recording ask adsb.lol or OpenSky for traffic. With a Gemini key, the text of a command and the simulated traffic go to Google. With Speak, the browser sends the sound to its own speech service (Google's, in Chrome). The pages load two fonts from Google Fonts.
 
@@ -104,6 +106,7 @@ flowchart LR
 | --- | --- |
 | `web/js/conflict.js` | Conflict prediction and resolution, in the browser, twice a second |
 | `server.py` | Serves the pages, passes feed requests on, and offers the analytics and command APIs |
+| `public.py` | The extra rules of the [public site](#public-site). Not used otherwise |
 | `ai/` | Turns text into checked commands. The only code that sees the API key |
 | `pipeline/` | Records, cleans and stores traffic; runs the analysis |
 | `analysis/queries.sql` | Every analysis query, named and commented |
@@ -206,6 +209,50 @@ An **unsafe execution** is therefore a command that ran and was not what the con
 
 The API key is read on the server only. It is sent to Google in a request header and never reaches the browser, the logs or the database.
 
+On the [public site](#public-site) anyone can send anything. They still cannot make the model do more than this, and each visitor's simulation runs in their own browser. What they can do is use up shared things, such as the day's Gemini requests. [SRS 12.2](SRS.md) lists the attempts, the limits and what remains.
+
+## Public site
+
+`PUBLIC=1` turns the same program into a public website. It is made for Render's free plan, which sleeps after 15 idle minutes, takes about a minute to wake, and forgets every file change when it does. In this mode the server:
+
+- listens on all addresses, on the port in `PORT`;
+- makes a new synthetic week for Delhi at each start, and never records;
+- allows each visitor 10 commands per minute, 100 per day, and 20 live requests per minute;
+- sends Gemini at most `GEMINI_DAILY_BUDGET` requests per day, after which the rules answer;
+- offers live traffic for the nine airports only, with one shared answer for all visitors;
+- sends security headers, closes silent connections and limits how many are open.
+
+| Setting | Meaning |
+| --- | --- |
+| `PUBLIC` | `1` switches this mode on |
+| `GEMINI_API_KEY` | Enter it in Render's dashboard as a secret, never in a file |
+| `GEMINI_DAILY_BUDGET` | Default 400, below Google's free 500 |
+| `AI_ENABLED` | `0` stops all requests to Gemini |
+
+**To deploy:** push the project to GitHub. In Render choose New, then Blueprint, pick the repository and enter the key when asked. [render.yaml](render.yaml) holds the rest.
+
+**To try it on your computer,** use another database file, because this mode empties its database at each start. It refuses to start if the file holds your own recordings or commands.
+
+```text
+PUBLIC=1 PORT=8000 ATC_DB=data/public.db python server.py                           # macOS, Linux
+$env:PUBLIC=1; $env:PORT=8000; $env:ATC_DB="data/public.db"; python server.py       # PowerShell
+```
+
+The counts are kept in memory, so they start again with the server. Limits per visitor go by the address in `CF-Connecting-IP`, which Render's edge sets. On another host, set `CLIENT_IP_HEADER` in `pipeline/config.py` to the header it provides.
+
+## Privacy
+
+This is about the public site. On your own computer, see "What leaves your computer" under [Run it](#run-it).
+
+- **What you type or say as a command** is kept in a log on the server, with the time, the result and a random id that your browser made. The log does not contain your name or IP address. It is deleted whenever the server restarts, which on a free plan is usually several times a day.
+- **Google Gemini** receives the text of commands that the built-in rules cannot read, together with the simulated traffic. On its free tier, Google may use this text to improve its products, and people may read it. **Do not put personal information in a command.**
+- **Your IP address** is held in memory to limit requests, and never written to the log. The host, Render, handles every request and may keep its own records.
+- **The random id** is in your browser's storage for this site, with your radar settings. Clear the site's data to remove it.
+- **Voice:** with Speak, your browser sends the sound to its own speech service (Google's, in Chrome). This site receives only the words.
+- **Fonts** come from Google Fonts, which therefore sees your IP address.
+
+There are no accounts, no advertising and no tracking.
+
 ## Evaluation
 
 107 labelled commands, 12 of them from real microphone transcripts, and 15 held-out phrasings that are neither in the prompt nor in the dataset. Copied from [ai/evals/report.md](ai/evals/report.md), 1 January 2027, with `gemini-3.1-flash-lite` and prompt version 5:
@@ -243,7 +290,7 @@ To repeat it: `python -m ai.evals.run --parser both`. Answers are cached in `dat
 ```text
 node tests/conflict.test.js
 node tests/command.test.js
-python -m unittest tests.test_pipeline tests.test_phraseology tests.test_schema tests.test_gemini tests.test_api
+python -m unittest tests.test_pipeline tests.test_phraseology tests.test_schema tests.test_gemini tests.test_api tests.test_public
 ```
 
 They need no network and no key: the feeds and Gemini are replaced by local fakes. What the screen shows has no automated tests; [docs/traceability.md](docs/traceability.md) lists what was checked in a browser instead.
@@ -258,6 +305,7 @@ They need no network and no key: the feeds and Gemini are replaced by local fake
 - **The default model has not been evaluated on the current prompt** (see above).
 - **Gemini can take several seconds** on the free tier.
 - **Checked on Windows and Linux**, not on macOS.
+- **The public site shares small free limits.** A few visitors can use up the day's live traffic or Gemini requests for everyone. Simulation, rules and dashboard keep working.
 
 ## Future work
 

@@ -408,7 +408,7 @@
     if (!settings.hotspots) return;
     let note;
     try {
-      const response = await fetch("/api/analytics/report?" + new URLSearchParams({ airport: code, days: 0, cell: C.ANALYTICS.CELL_NM }));
+      const response = await ATC.site.request("/api/analytics/report?" + new URLSearchParams({ airport: code, days: 0, cell: C.ANALYTICS.CELL_NM }));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const report = await response.json();
       if (!stillWanted()) return;
@@ -417,7 +417,7 @@
       note = cells.length ? `${code}: ${report.tables.encounter_totals[0].encounters} encounters, ${report.data_label}` : `${code}: no conflicts recorded`;
     } catch {
       if (!stillWanted()) return;
-      note = "Hotspots need python server.py to be running.";
+      note = ATC.site.isPublic ? "Hotspots are not available yet. Try again in a minute." : "Hotspots need python server.py to be running.";
     }
     $("hotspots-note").textContent = note;
   }

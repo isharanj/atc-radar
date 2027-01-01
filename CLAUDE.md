@@ -32,4 +32,4 @@
 ## Tests (from the project root, once they exist)
 - `node tests/conflict.test.js`
 - `node tests/command.test.js`
-- `python -m unittest tests.test_pipeline` (also `test_phraseology`, `test_schema`, `test_gemini`, `test_api`)
+- `python -m unittest tests.test_pipeline` (also `test_phraseology`, `test_schema`, `test_gemini`, `test_api`, `test_public`)

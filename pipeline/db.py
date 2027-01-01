@@ -44,8 +44,9 @@ CREATE TABLE IF NOT EXISTS command_log (
   raw_output TEXT,                   -- parser JSON before validation
   status TEXT NOT NULL,              -- ok | clarify | rejected | error
   callsign TEXT, readback TEXT, issues TEXT, latency_ms INTEGER,
-  fallback_reason TEXT,              -- no_key | rate_limited | timeout | error | NULL
-  executed INTEGER NOT NULL DEFAULT 0, safety_warning INTEGER NOT NULL DEFAULT 0
+  fallback_reason TEXT,              -- no_key | rate_limited | timeout | error | daily_limit | NULL
+  executed INTEGER NOT NULL DEFAULT 0, safety_warning INTEGER NOT NULL DEFAULT 0,
+  session TEXT                       -- public mode only: the browser's random id (FR-PUB-07)
 );
 CREATE INDEX IF NOT EXISTS ix_cmd_ts ON command_log(ts);
 """
@@ -77,6 +78,7 @@ INSERT_SNAPSHOT = insert_sql("snapshots", SNAPSHOT_COLUMNS)
 INSERT_POSITION = f"INSERT INTO positions ({', '.join(POSITION_COLUMNS)}) VALUES ({', '.join('?' * len(POSITION_COLUMNS))})"
 INSERT_ENCOUNTER = insert_sql("encounters", ENCOUNTER_COLUMNS)
 INSERT_COMMAND = insert_sql("command_log", COMMAND_COLUMNS)
+INSERT_PUBLIC_COMMAND = insert_sql("command_log", (*COMMAND_COLUMNS, "session"))
 UPDATE_ENCOUNTER = f"UPDATE encounters SET {', '.join(f'{c} = :{c}' for c in ENCOUNTER_COLUMNS)} WHERE id = :id"
 
 
@@ -119,14 +121,18 @@ def close_open_encounters(conn):
 
 def save_command(conn, values):
     """FR-AI-17: one row for one command. Returns its id."""
-    return conn.execute(INSERT_COMMAND, values).lastrowid
+    # Without a session the column is not named, so a database made before it was added still works.
+    return conn.execute(INSERT_PUBLIC_COMMAND if values.get("session") else INSERT_COMMAND, values).lastrowid
 
 
-def save_outcome(conn, command_id, executed, safety_warning):
+def save_outcome(conn, command_id, executed, safety_warning, session=None):
     """Record what happened to a command (SRS 10.2). False if there is no such command, or if it
-    could not have run."""
+    could not have run, or if it came from another session (FR-PUB-07)."""
     sql = "UPDATE command_log SET executed = :ran, safety_warning = :warned WHERE id = :id AND (status = 'ok' OR NOT (:ran OR :warned))"
-    return conn.execute(sql, {"ran": int(executed), "warned": int(safety_warning), "id": command_id}).rowcount == 1
+    if session:
+        sql += " AND session = :session"
+    values = {"ran": int(executed), "warned": int(safety_warning), "id": command_id, "session": session}
+    return conn.execute(sql, values).rowcount == 1
 
 
 def count_commands(conn, since):

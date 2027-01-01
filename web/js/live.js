@@ -184,6 +184,7 @@
 
     /** One request. Returns reports, or throws FeedProblem with a message to show. */
     async function request({ source, airport }, signal) {
+      if (ATC.site?.isPublic) return requestPublic(source, airport, signal);
       const { parse, query, direct } = SOURCES[source];
       const wanted = query(airport, askedNm);
       const proxied = await hasProxy();
@@ -200,6 +201,28 @@
       if (!response.ok) throw new FeedProblem(`feed not working (HTTP ${response.status})`);
       try {
         return parse(await response.json());
+      } catch {
+        throw new FeedProblem("unexpected reply");
+      }
+    }
+
+    /** FR-PUB-08: the public server takes an airport code and has one reply for everybody. */
+    async function requestPublic(source, airport, signal) {
+      const code = Object.keys(C.AIRPORTS).find((key) => C.AIRPORTS[key] === airport);
+      let response;
+      try {
+        const wait = AbortSignal.timeout(ATC.site.timeout(L.TIMEOUT_MS));
+        response = await ATC.site.request(`/api/${source}?${new URLSearchParams({ airport: code })}`, { signal: AbortSignal.any([signal, wait]) });
+      } catch {
+        throw new FeedProblem("the server did not answer");
+      }
+      if (response.status === 429) {
+        const words = await ATC.site.refusal(response); // ours names the limit; otherwise it is the feed's
+        throw new FeedProblem(words.startsWith("Too many requests") ? words : RATE_LIMITED);
+      }
+      if (!response.ok) throw new FeedProblem(`feed not working (HTTP ${response.status})`);
+      try {
+        return SOURCES[source].parse(await response.json());
       } catch {
         throw new FeedProblem("unexpected reply");
       }

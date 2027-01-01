@@ -422,8 +422,8 @@
   }
 
   async function getJson(url) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const response = await ATC.site.request(url);
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     return response.json();
   }
 
@@ -438,7 +438,7 @@
       render();
     } catch (err) {
       if (mine !== request) return;
-      notice(`The report could not be loaded (${err.message}). Check that python server.py is running.`);
+      notice(`The report could not be loaded (${err.message}). ${ATC.site.isPublic ? "Try again in a minute." : "Check that python server.py is running."}`);
     }
     $("report").classList.remove("loading");
   }
@@ -459,7 +459,8 @@
     $("airport").replaceChildren(airportOption(report.airport.code, report.airport.name, report.synthetic));
     $("days").value = report.period.days;
     $("cell").value = report.cell_nm;
-    notice(`No server is running, so this is a bundled report of ${A.SYNTHETIC_LABEL}. Run python server.py to see your own recordings.`);
+    if (ATC.site.isPublic) notice(`The server did not answer, so this is a bundled report of ${A.SYNTHETIC_LABEL}. Reload the page to try again.`);
+    else notice(`No server is running, so this is a bundled report of ${A.SYNTHETIC_LABEL}. Run python server.py to see your own recordings.`);
     render();
   }
 
@@ -486,12 +487,24 @@
     }
     if (!online) return loadDemo();
 
-    showCollector();
-    setInterval(showCollector, A.COLLECTOR_EVERY_MS);
+    if (ATC.site.isPublic) {
+      $("collector").textContent = "This public site does not record traffic."; // FR-PUB-04
+    } else {
+      showCollector();
+      setInterval(showCollector, A.COLLECTOR_EVERY_MS);
+    }
+    return loadAirports();
+  }
+
+  async function loadAirports() {
     let airports;
     try {
       airports = await getJson("/api/analytics/airports");
     } catch (err) {
+      if (ATC.site.isPublic && err.status === 503) { // FR-PUB-03
+        setTimeout(loadAirports, C.SITE.PREPARING_RETRY_MS);
+        return notice("The demo data is being prepared. This page will show it in a minute.");
+      }
       return notice(`The list of airports could not be loaded (${err.message}).`);
     }
     if (!airports.length) {

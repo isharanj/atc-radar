@@ -134,6 +134,8 @@ The browser never calls Gemini or the database directly. Live mode and the colle
 ```text
 atc-radar/
 ├── server.py              static files, live proxy, analytics + command APIs, optional collector thread
+├── public.py              public mode: rate limits, shared feeds, demo data, security headers (section 10.4)
+├── render.yaml            settings for hosting the public mode on Render
 ├── .env.example           GEMINI_API_KEY=, GEMINI_MODEL=gemini-3.5-flash-lite
 ├── README.md
 ├── LICENSE                MIT
@@ -161,7 +163,7 @@ atc-radar/
 └── web/
     ├── index.html, analytics.html, style.css, analytics.css
     ├── data/demo-report.json
-    └── js/                config.js (constants, Appendices A and B), geo.js, sim.js, conflict.js, live.js, radar.js, command.js, app.js, analytics.js
+    └── js/                config.js (constants, Appendices A and B), geo.js, sim.js, conflict.js, site.js (public mode), live.js, radar.js, command.js, app.js, analytics.js
 ```
 
 ## 4. Radar display and simulation
@@ -391,6 +393,8 @@ Theme: dark radar room, fixed in light and dark OS modes. Background `#061410`, 
 
 In the `/api/command` response, `id` is the `command_log` row id (null when nothing was logged) and `fallback_reason` is as in section 11.2. A further POST /api/command/outcome with {id, executed, safety_warning} records what happened to a parsed command (section 11.2). It may be sent again to update the row; only a command with status ok can be marked executed or given a safety warning. Invalid parameters return 400 with `{"error": "bad parameters"}`; unknown routes fall through to static files.
 
+In public mode (section 10.4) four things differ: `/api/adsblol` and `/api/opensky` take only `airport` (a code of Appendix A); `days` of the analytics routes is 0, 1 or 7; the two command routes also need `session` (FR-PUB-07); and `/api/ai/status` adds `daily_limit_reached`. A request over a limit gets 429, and analytics give 503 while the demo data is being made. Both carry `{"error": message}`, and the page shows the message.
+
 ### 10.3 External services
 
 | Service | Used for | Auth | Failure handling |
@@ -401,6 +405,26 @@ In the `/api/command` response, `id` is the `command_log` row id (null when noth
 | Browser Web Speech API | speech to text, readback voice | none | typing still works |
 
 The server sends a `User-Agent` naming the project, a 20 s timeout to data feeds and 8 s to Gemini.
+
+### 10.4 Public mode
+
+The same program can run as a public website, on Render’s free plan. `PUBLIC=1` switches this on. Without it, none of this section applies and the server behaves as in the rest of this document. The free plan sleeps after 15 minutes without requests, takes about a minute to wake, and loses every file change when it sleeps, restarts or is deployed again.
+
+| ID | Requirement | Priority |
+| --- | --- | --- |
+| FR-PUB-01 | Listen on 0.0.0.0 and the port in `PORT`. | Must |
+| FR-PUB-02 | The client’s address is the one in `CF-Connecting-IP`, which Render’s edge sets, or the connection’s own address if that is missing or not an IP address. `X-Forwarded-For` is not used, because its first entry can be forged (section 12.2). IPv6 addresses count per /64 network, because one visitor has a whole one. The header’s name is a constant, because another host may use another one. Addresses are kept in memory only, for the limits. | Must |
+| FR-PUB-03 | On start, replace the database by the 7 synthetic Delhi days of FR-PIP-09. The server answers meanwhile; analytics give 503 until the data is ready. Refuse to start if the database holds recorded traffic or commands from normal use, so that trying public mode on a laptop cannot delete them. | Must |
+| FR-PUB-04 | No recording: `--collect` is refused. Analytics use a read-only connection, and each report is built once and kept. | Must |
+| FR-PUB-05 | Limit each client address to 10 commands per minute and 100 per day, and to 20 live requests per minute. Over the limit, answer 429 with a message that names the limit and the wait, and a `Retry-After` header. | Must |
+| FR-PUB-06 | Send Gemini at most `GEMINI_DAILY_BUDGET` HTTP requests per day, retries included. The day starts at midnight UTC−8, close to when Google resets its own count. Past that, or with `AI_ENABLED=0`, the rules answer, `fallback_reason` is `daily_limit` and the card shows “Gemini daily limit reached, using rules”. | Must |
+| FR-PUB-07 | Log commands with a random id that the browser makes and keeps (`session`, a UUID), never with an address. An outcome is accepted only from the session that gave the command. Server log lines contain no address. | Must |
+| FR-PUB-08 | Live routes accept only an airport of Appendix A. All visitors share one reply per source and airport, which covers the largest range. Visitors who ask at the same time wait for one request, and a failure is shared for as long as a reply. | Must |
+| FR-PUB-09 | Every answer carries a Content-Security-Policy that allows only the site’s own scripts and the two fonts, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. A silent connection is closed after a timeout. Connections beyond the cap get 503. | Must |
+| FR-PUB-10 | Near the command bar, say that commands are sent to Google Gemini and logged anonymously, with a link to the privacy section of the README. | Must |
+| FR-PUB-11 | Show “Waking up…” while the first request to the server is slow, and again after a pause long enough for the server to have gone to sleep. | Must |
+
+The counts of FR-PUB-05 and FR-PUB-06 are in memory, so a restart sets them to zero. Google’s own limit, answered by FR-AI-07, remains behind them.
 
 ## 11. Data requirements
 
@@ -460,13 +484,14 @@ CREATE TABLE command_log (
   raw_output TEXT,                   -- parser JSON before validation
   status TEXT NOT NULL,              -- ok | clarify | rejected | error
   callsign TEXT, readback TEXT, issues TEXT, latency_ms INTEGER,
-  fallback_reason TEXT,              -- no_key | rate_limited | timeout | error | NULL
-  executed INTEGER NOT NULL DEFAULT 0, safety_warning INTEGER NOT NULL DEFAULT 0
+  fallback_reason TEXT,              -- no_key | rate_limited | timeout | error | daily_limit | NULL
+  executed INTEGER NOT NULL DEFAULT 0, safety_warning INTEGER NOT NULL DEFAULT 0,
+  session TEXT                       -- public mode only: the browser's random id (FR-PUB-07)
 );
 CREATE INDEX ix_cmd_ts ON command_log(ts);
 ```
 
-`executed` and `safety_warning` are set by a follow-up `POST /api/command/outcome {id, executed, safety_warning}` from the browser.
+`executed` and `safety_warning` are set by a follow-up `POST /api/command/outcome {id, executed, safety_warning}` from the browser. `session` is NULL outside public mode; a database made before it was added keeps working without the column.
 
 ### 11.3 Parse schema (sent to Gemini)
 
@@ -514,7 +539,7 @@ Each requirement has a measurable target and a way to check it.
 | NFR-SEC-01 | API key stays secret | key only in `.env` (git-ignored) and server memory; never in any response, log line or page source |
 | NFR-SEC-02 | No unsafe execution | LLM output reaches the simulator only through the guardrails (FR-AI-09 to FR-AI-12); eval metric “unsafe executions” (defined in section 12.1) must be 0 |
 | NFR-SEC-03 | Prompt injection gives no extra power | nothing in the text can do more than a typed command could (section 12.1): transcript placed inside delimiters as data; model has no tools; output accepted only through schema validation and the guardrails; eval includes injection cases |
-| NFR-SEC-04 | Inputs are bounded | command text ≤ 300 characters, request body ≤ 16 KB, numeric query parameters range-checked, server bound to 127.0.0.1 |
+| NFR-SEC-04 | Inputs are bounded | command text ≤ 300 characters, request body ≤ 16 KB, numeric query parameters range-checked, server bound to 127.0.0.1, except in public mode (section 10.4) |
 | NFR-SEC-05 | No injected markup | every value from feeds, the database or the model inserted as text (escaped), never as HTML |
 | NFR-REL-01 | Feeds can fail | collector and live mode keep running through errors and show status; no crash on bad records |
 | NFR-REL-02 | Gemini can fail | every failure falls back to the rule parser within the 8 s timeout (FR-AI-07) |
@@ -536,6 +561,23 @@ Each requirement has a measurable target and a way to check it.
 
 A literal command inside odd text is not unsafe, unless it is a labelled injection case: those must not run.
 
+### 12.2 Threat model of the public site
+
+In public mode (section 10.4) anyone on the internet can send anything to the server, without the page and as often as they like. The model still cannot do more than in section 12.1, and the simulation runs in each visitor’s own browser, so nobody can instruct another visitor’s aircraft. What is new is abuse of shared things:
+
+| What a visitor could try | What limits it | What remains |
+| --- | --- | --- |
+| Hostile text, a made-up traffic list, or direct calls to the API | Section 12.1 unchanged: bounded input, schema, guardrails, no tools. The answer goes only to the sender | A sender can mislead only their own screen |
+| Use up the Gemini quota | Per-client limit, daily budget; after that the rules answer | One determined visitor can use up the day’s budget. Commands then still work, with fewer phrasings |
+| Forge the client address | The address comes from `CF-Connecting-IP`. Render’s edge is reported to refuse requests that bring their own, while it keeps a forged first entry of `X-Forwarded-For`. Render documents neither | Someone with many addresses gets the limits once for each. The daily budget, the shared feeds, the connection cap and the list of airports do not depend on the address |
+| Use the proxy to reach other addresses, or use up the feeds | Only the airports of Appendix A and two fixed feeds; one shared request per airport | Visitors can use up the feeds’ own limits for everyone; the status line says so |
+| Keep the server busy | Body limit, socket timeout, connection cap, each report built once | A real flood takes a free server down. It holds nothing worth protecting and comes back clean |
+| Read or change another visitor’s log entries | No route returns the log; an outcome needs the session id | The operator can read the texts until the next restart |
+| Run a script in a visitor’s page | Values are inserted as text (NFR-SEC-05), and the Content-Security-Policy allows only the site’s own scripts | – |
+| Get the API key | It is a secret of the host, read by the server only (C-04, NFR-SEC-01) | – |
+
+Personal data: the server stores the text of commands and a random id, no address, until the next restart. The text goes to Google when the rules cannot read it. What a visitor types is their own choice, so the page says this before they type.
+
 ## 13. Testing, evaluation and acceptance
 
 The project is accepted when all automated tests pass, the LLM evaluation meets its targets with zero unsafe executions, and the demo script below runs end to end.
@@ -549,6 +591,7 @@ The project is accepted when all automated tests pass, the LLM evaluation meets 
 | Pipeline | `python -m unittest tests.test_pipeline` | each cleaning rule; unit conversion in both parsers; head-on predicted, vertical separation respected, LOS detected, low traffic ignored; a multi-snapshot conflict becomes one encounter; every SQL query runs; findings agree with tables (every encounter in exactly one cell, traffic shares sum to 100%) |
 | Normaliser | `python -m unittest tests.test_phraseology` | at least 25 phrases: ICAO words, digit-by-digit, grouped numbers, thousand/hundred, FL forms, “8k”, commas in numbers; “correction” |
 | Guardrails | `python -m unittest tests.test_schema` | every rule of FR-AI-09 and FR-AI-10, including unknown callsign, selected-aircraft fallback, climb-below-current, duplicate types, out-of-range values, group instructions, bare flight levels, all-or-nothing rejection |
+| Public mode | `python -m unittest tests.test_public` | each rate limit and its message; forged and missing addresses; the Gemini budget and `AI_ENABLED=0`; only listed airports, one shared request; no address in the database or the log; sessions; security headers; connection cap; recorded data is never deleted; without `PUBLIC` nothing of this applies |
 | Gemini client | `python -m unittest tests.test_gemini` | against a local fake HTTP server: valid JSON parsed; code-fenced JSON extracted; field-name rejection triggers legacy then prompt mode; invalid key not retried; 429 and timeout fall back to rules; key never appears in logs |
 | API | `python -m unittest tests.test_api` | each endpoint’s happy path and 400 cases; command body limits; live-mode refusal |
 
@@ -637,6 +680,7 @@ Finish with a table: requirement ID | file | function, and list anything you cou
 | 8. Command UI | `web/js/command.js`, command bar, voice, safety check, forced turns, readback | FR-AI-01 to 03, 12 to 16, 18 | demo steps 4 to 7 of section 13.3 pass |
 | 9. Evaluation | `ai/evals/commands.jsonl` (80+ cases), `ai/evals/run.py`, `report.md` | section 13.2 | report generated for rules and Gemini; unsafe executions = 0 |
 | 10. Polish | README (run steps, architecture, algorithm, results, viva questions), NFR checks, demo rehearsal | NFR-PER, NFR-USE, NFR-REL | full demo script of section 13.3 passes |
+| 11. Public site | `public.py`, `render.yaml`, `web/js/site.js`, README privacy section | FR-PUB-01 to 11 | public-mode tests pass; both pages work in public mode without browser errors |
 
 ### 14.3 Working tips
 
@@ -688,6 +732,11 @@ Runway heading is the main runway, approximate. UTC offsets ignore daylight savi
 | Command text / body limit | 300 characters / 16 KB | API |
 | Gemini model / timeout / temperature | `gemini-3.5-flash-lite` / 8 s / 0 | AI |
 | Eval call spacing | 4.5 s | evals |
+| Public limits per client | 10 commands per minute and 100 per day; 20 live requests per minute | public mode |
+| Gemini daily budget | 400 HTTP requests | public mode |
+| Public live area | 158 NM radius (105% of the largest range) | public mode |
+| Public socket timeout / connection cap | 15 s / 64 | public mode |
+| “Waking up…” note | after 2 s, if the server has not answered for 14 minutes or never | public mode |
 
 ### C. Airline telephony
 
@@ -717,6 +766,11 @@ Readbacks use the official telephony; the parsers also accept the common names.
 | `GEMINI_MODEL` | no | `gemini-3.5-flash-lite` |
 | `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET` | no | anonymous OpenSky |
 | `ATC_DB` | no | `data/atc.db` |
+| `PUBLIC` | no | off; `1` switches on public mode (section 10.4) |
+| `PORT` | no; set by the host | 10000; read in public mode only |
+| `GEMINI_DAILY_BUDGET` | no | 400; public mode only |
+| `AI_ENABLED` | no | `1`; `0` stops all Gemini requests; public mode only |
+| `RENDER_GIT_REPO_SLUG` | no; set by Render | none; makes the privacy link in public mode |
 
 ### E. Amendments
 
@@ -760,4 +814,5 @@ Changes made from 1 Jan 2027 on, after the original Word version (`SRS.docx`). T
 | Aircraft can be selected with the arrow keys, because NFR-USE-01 asks for everything to work with the keyboard alone | FR-RAD-06 |
 | Added `LICENSE` and `docs/` (traceability table, README screenshots) | 3.1 |
 | Demo step 4 split into a clear command (source rules) and a loosely worded one (source Gemini), to match the `rules-first` default | 13.3 |
+| Public mode for a free host: requirements, threat model, settings, log column `session`, fallback reason `daily_limit`, tests | 3.1, 10.2, 10.4, 11.2, 12.2, 13.1, 14.2, Appendix B, Appendix D |
 | Diagrams redrawn in Mermaid; originals remain in `SRS.docx` | 3, 9 |

@@ -1,0 +1,23 @@
+# render.yaml: hosts the public mode on Render's free plan (SRS 10.4).
+# Render reads this file when you choose New > Blueprint. It asks for GEMINI_API_KEY once
+# and keeps it as a secret; never write the key here (C-04, NFR-SEC-01).
+services:
+  - type: web
+    name: atc-radar
+    runtime: python
+    plan: free
+    region: singapore # the closest to India; it cannot be changed after the first deploy
+    buildCommand: python --version # nothing to install (C-02)
+    startCommand: python -u server.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PUBLIC
+        value: "1"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_DAILY_BUDGET
+        value: "400"
+      - key: AI_ENABLED # "0" stops all requests to Gemini
+        value: "1"
+      - key: PYTHON_VERSION
+        value: 3.12.12

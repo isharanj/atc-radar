@@ -22,6 +22,7 @@
 
   const LIVE_REFUSAL = "Live aircraft can’t be instructed. Switch to Simulation."; // FR-AI-18
   const NO_SERVER = "Commands need the server: run python server.py and open http://localhost:8000.";
+  const NO_ANSWER = "The server did not answer. It may still be waking up: try again in a minute."; // FR-PUB-11
 
   // FR-AI-07: why the rules answered instead of Gemini (fallback_reason, SRS 11.2).
   const FALLBACK = {
@@ -33,6 +34,7 @@
 
   function sourceLabel({ source, fallback_reason: reason, model }) {
     if (source === "gemini") return `Gemini (${model})`;
+    if (reason === "daily_limit") return "Gemini daily limit reached, using rules"; // FR-PUB-06
     return reason ? `rules (${FALLBACK[reason] || reason})` : "rules";
   }
 
@@ -249,8 +251,8 @@
 
     async function request(path, body) {
       const options = body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-      const response = await fetch(path, { ...options, signal: AbortSignal.timeout(C.TIMEOUT_MS) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const response = await ATC.site.request(path, { ...options, signal: AbortSignal.timeout(ATC.site.timeout(C.TIMEOUT_MS)) });
+      if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { refusal: await ATC.site.refusal(response) });
       return response.json();
     }
 
@@ -272,7 +274,7 @@
     function sendOutcome(id, executed, safetyWarning) {
       if (id === null) return; // not in the log
       outcomes = outcomes
-        .then(() => request("/api/command/outcome", { id, executed, safety_warning: safetyWarning }))
+        .then(() => request("/api/command/outcome", { id, executed, safety_warning: safetyWarning, session: ATC.site.sessionId() }))
         .catch(() => console.warn("command outcome not saved"));
     }
 
@@ -280,7 +282,8 @@
       let text;
       try {
         const s = await request("/api/ai/status");
-        text = s.key_set ? `Gemini key set · ${s.model}` : `No Gemini key, using rules · ${s.model} not in use`;
+        if (s.daily_limit_reached) text = "Gemini daily limit reached, using rules";
+        else text = s.key_set ? `Gemini key set · ${s.model}` : `No Gemini key, using rules · ${s.model} not in use`;
       } catch {
         text = "Command server not reachable";
       }
@@ -352,10 +355,10 @@
       hint("Working…");
       let answer;
       try {
-        answer = await request("/api/command", { text, context: context() });
-      } catch {
-        show({ status: "error", main: NO_SERVER, text: typed });
-        logLine("Command failed: no answer from the server");
+        answer = await request("/api/command", { text, context: context(), session: ATC.site.sessionId() });
+      } catch (err) {
+        show({ status: "error", main: err.refusal || (ATC.site.isPublic ? NO_ANSWER : NO_SERVER), text: typed });
+        logLine(err.refusal ? "Command refused: limit reached" : "Command failed: no answer from the server");
       } finally {
         busy = false;
         $("command-send").disabled = false;
@@ -576,6 +579,7 @@
       $("voice-field").hidden = !synth; // it also chooses the readback voice
       hint("This browser has no voice input. Typing still works.");
     }
+    ATC.site.addPrivacyNotice(document.querySelector(".command-options")); // FR-PUB-10
     showAiStatus();
 
     return {
