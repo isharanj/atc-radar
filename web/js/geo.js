@@ -37,6 +37,11 @@
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
 
+  /** Radius in NM of a hotspot circle whose area shows its share of the biggest count (FR-ANA-06, FR-ANA-10). */
+  function hotspotRadius(count, biggest, cellNm) {
+    return C.ANALYTICS.CIRCLE_CELLS * cellNm * Math.sqrt(count / biggest);
+  }
+
   /** Heading as three digits; north is 360, as controllers say it. */
   function formatHeading(deg) {
     return String(Math.round(norm360(deg)) % 360 || 360).padStart(3, "0");
@@ -64,7 +69,7 @@
   }
 
   ATC.geo = {
-    RAD, norm360, angleDiff, project, fromLatLon, bearing, distance,
+    RAD, norm360, angleDiff, project, fromLatLon, bearing, distance, hotspotRadius,
     formatHeading, hundreds, formatLevel, formatTime, formatClock,
   };
 })();

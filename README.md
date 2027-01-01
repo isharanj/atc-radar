@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 4 (data pipeline) complete. Analytics and commands are not built yet.
+**Status:** Phase 5 (analytics) complete. Typed and spoken commands are not built yet.
 
 ## Requirements
 
@@ -31,6 +31,12 @@ Live data needs no account. To use an OpenSky account, also set `OPENSKY_CLIENT_
 - `python -m pipeline.seed_demo --airport VIDP --days 7` writes synthetic demo history
 
 Traffic is stored in `data/atc.db`. In January 2027 adsb.lol allowed 500 requests a day. Each airport uses one per cycle, so the default 15 s lasts about two hours; add `--interval 180` to record one airport all day.
+
+## Analyse traffic
+
+Open http://localhost:8000/analytics.html, or run `python -m pipeline.analytics --airport VIDP --days 7`. Add `--csv DIR` or `--json FILE` to export. Every query is in `analysis/queries.sql`.
+
+Without the server, the dashboard shows `web/data/demo-report.json`. To rebuild it, run `seed_demo` with `ATC_DB` set to a new file, then `python -m pipeline.analytics --airport VIDP --json web/data/demo-report.json`.
 
 ## Test
 

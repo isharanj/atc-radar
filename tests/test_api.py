@@ -3,13 +3,15 @@
 Run with: python -m unittest tests.test_api
 
 Phase 3 covers /api/health and the live data proxy (SRS 10.2, FR-LIV-02,
-FR-LIV-10); Phase 4 adds /api/collector (FR-PIP-08). A fake feed server on this machine stands in for adsb.lol and
+FR-LIV-10); Phase 4 adds /api/collector (FR-PIP-08);
+Phase 5 adds /api/analytics/* (FR-ANA-06, FR-ANA-07) on a temporary database. A fake feed server on this machine stands in for adsb.lol and
 OpenSky, so nothing here uses the internet or their request limits.
 """
 
 import contextlib
 import io
 import json
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,8 +21,9 @@ from urllib.parse import parse_qs
 from urllib.request import urlopen
 
 import server
-from pipeline import config, feeds
-from pipeline.collector import Collector
+from pipeline import config, db, feeds
+from pipeline.collector import Collector, record
+from pipeline.detect import EncounterTracker
 
 ADSBLOL = "/api/adsblol?lat=51.47&lon=-0.4543&dist=63"
 OPENSKY = "/api/opensky?lamin=50.42&lomin=-2.14&lamax=52.52&lomax=1.23"
@@ -166,6 +169,55 @@ class ApiTest(unittest.TestCase):
         self.patch(server, "collector", Collector(["EGLL", "OMDB"], interval_s=30))
         body = self.get("/api/collector")[1]
         self.assertEqual((body["airports"], body["interval_s"]), (["EGLL", "OMDB"], 30))
+
+    # --- Analytics (FR-ANA-06, FR-ANA-07) ---
+
+    def use_database(self):
+        """An EGLL recording of one snapshot, in which two aircraft are too close."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = mock.patch.dict("os.environ", {"ATC_DB": folder.name + "/test.db"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        common = {"lat": 51.5, "lon": -0.4, "alt_ft": 9000, "gs_kt": 250, "track": 90, "vs_fpm": 0, "on_ground": False, "type": None, "age_s": 0}
+        pair = [{"icao24": "a", "callsign": "BAW1", **common}, {"icao24": "b", "callsign": "=2+5", **common}]
+        with contextlib.closing(db.connect()) as conn, conn:
+            record(conn, EncounterTracker(), "EGLL", source="adsblol", ts=1_798_790_299, records=pair)
+
+    def test_analytics_airports(self):
+        self.use_database()
+        airport = {"code": "EGLL", "name": "London Heathrow", "snapshots": 1, "first_ts": 1_798_790_299, "last_ts": 1_798_790_299, "synthetic": False}
+        self.assertEqual(self.get("/api/analytics/airports")[:2], (200, [airport]))
+
+    def test_analytics_report(self):
+        self.use_database()
+        status, body, headers = self.get("/api/analytics/report?airport=EGLL&days=7&cell=5")
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+        self.assertEqual((body["airport"]["code"], body["cell_nm"], body["data_label"]), ("EGLL", 5, "recorded traffic"))
+        self.assertEqual(body["tables"]["hotspots"][0]["encounters"], 1)
+        self.assertEqual(self.get("/api/analytics/report?airport=OMDB&days=0&cell=2")[1]["data_label"], "no data")
+
+    def test_analytics_export(self):
+        self.use_database()
+        url = f"http://127.0.0.1:{self.api.server_port}/api/analytics/export?airport=EGLL&days=7&cell=5&table=recent_encounters"
+        with urlopen(url, timeout=10) as response:
+            header, row = response.read().decode().splitlines()
+            self.assertEqual(response.headers["Content-Type"], "text/csv; charset=utf-8")
+            self.assertEqual(response.headers["Content-Disposition"], 'attachment; filename="EGLL-recent_encounters.csv"')
+        self.assertTrue(header.startswith("first_ts,last_ts,cs1,cs2"))
+        self.assertIn("BAW1,'=2+5,a,b,LOS", row)
+
+    def test_analytics_bad_parameters(self):
+        self.use_database()
+        report = "/api/analytics/report?"
+        export = "/api/analytics/export?airport=EGLL&days=7&cell=5"
+        for path in [
+            report, report + "airport=XXXX&days=7&cell=5", report + "airport=EGLL&days=-1&cell=5", report + "airport=EGLL&days=3651&cell=5",
+            report + "airport=EGLL&days=1.5&cell=5", report + "airport=EGLL&days=7&cell=3", report + "airport=EGLL&days=7",
+            report + "airport=EGLL&airport=OMDB&days=7&cell=5", export, export + "&table=airports", export + "&table=snapshots;--",
+        ]:
+            with self.subTest(path):
+                self.assertEqual(self.get(path)[:2], (400, {"error": "bad parameters"}))
 
     # --- Feed failures (FR-LIV-08) ---
 

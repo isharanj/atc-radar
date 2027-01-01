@@ -25,7 +25,7 @@
       if (Object.hasOwn(C.LIVE.SOURCES, saved.source)) s.source = saved.source;
       if (C.SPEEDS.includes(saved.speed)) s.speed = saved.speed;
       if (Number.isInteger(saved.traffic) && saved.traffic >= C.TRAFFIC.MIN && saved.traffic <= C.TRAFFIC.MAX) s.traffic = saved.traffic;
-      for (const k of ["lowFilter", "autoResolve"]) if (typeof saved[k] === "boolean") s[k] = saved[k];
+      for (const k of ["lowFilter", "autoResolve", "hotspots"]) if (typeof saved[k] === "boolean") s[k] = saved[k];
       for (const [k, allowed] of Object.entries(C.SEPARATION.OPTIONS)) if (allowed.includes(saved.sep?.[k])) s.sep[k] = saved.sep[k];
     } catch {
       // Storage unavailable or damaged: use the defaults.
@@ -54,6 +54,7 @@
     sep: settings.sep, // separation minima and look-ahead in use
     conflicts: [], // filled by runConflictEngine()
     log: [],
+    hotspots: { cells: [], cellNm: C.ANALYTICS.CELL_NM }, // FR-ANA-10
   };
 
   /** Aircraft on the scope: simulated, or real ones moved on to this moment. */
@@ -366,6 +367,31 @@
     $("status").classList.toggle("problem", state.mode === "live" && feed.hasProblem());
   }
 
+  // ---- Recorded hotspots (FR-ANA-10) -------------------------------------
+
+  /** Load or clear the airport's recorded hotspots, as the setting says. */
+  async function loadHotspots() {
+    const code = settings.airport;
+    const stillWanted = () => settings.hotspots && settings.airport === code;
+    state.hotspots = { ...state.hotspots, cells: [] };
+    $("hotspots-note").textContent = settings.hotspots ? "Loading…" : "";
+    if (!settings.hotspots) return;
+    let note;
+    try {
+      const response = await fetch("/api/analytics/report?" + new URLSearchParams({ airport: code, days: 0, cell: C.ANALYTICS.CELL_NM }));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const report = await response.json();
+      if (!stillWanted()) return;
+      const cells = report.tables.hotspots;
+      state.hotspots = { cells, cellNm: report.cell_nm };
+      note = cells.length ? `${code}: ${report.tables.encounter_totals[0].encounters} encounters, ${report.data_label}` : `${code}: no conflicts recorded`;
+    } catch {
+      if (!stillWanted()) return;
+      note = "Hotspots need python server.py to be running.";
+    }
+    $("hotspots-note").textContent = note;
+  }
+
   // ---- Controls (FR-RAD-02, FR-RAD-10) -----------------------------------
 
   /** Start the live feed afresh: on entering live mode or changing airport or source. */
@@ -411,6 +437,8 @@
     select(null);
     world.seed();
     if (state.mode === "live") startFeed();
+    $("analytics-link").href = "analytics.html?airport=" + code;
+    loadHotspots();
     logEvent("mode", `Airport ${code}, ${C.AIRPORTS[code].name}`);
     runConflictEngine();
     updatePanel();
@@ -467,6 +495,12 @@
         runConflictEngine();
       });
     }
+    $("hotspots").checked = settings.hotspots;
+    $("hotspots").addEventListener("change", (e) => {
+      settings.hotspots = e.target.checked;
+      saveSettings();
+      loadHotspots();
+    });
     $("pause").addEventListener("click", () => setPaused(!state.paused));
     $("inject").addEventListener("click", () => {
       world.injectConflict([state.selectedId]);
@@ -518,6 +552,7 @@
       selectedId: state.selectedId,
       status: conflictStatus(),
       conflicts: state.conflicts,
+      hotspots: state.hotspots,
       sepH: state.sep.h,
       paused: state.mode === "sim" && state.paused,
       now,

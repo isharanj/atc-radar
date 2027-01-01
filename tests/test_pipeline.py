@@ -1,14 +1,14 @@
-"""tests/test_pipeline.py: tests for the data pipeline (SRS 13.1, FR-PIP-01 to 10).
+"""tests/test_pipeline.py: tests for the data pipeline (SRS 13.1, FR-PIP-01 to 10, FR-ANA-01 to 09).
 
 Run with: python -m unittest tests.test_pipeline
 
 Uses temporary databases and made-up feed replies, never the internet or
-data/atc.db. Two items of SRS 13.1 test Phase 5 code (every SQL query runs;
-findings agree with tables) and are skipped until that phase adds them.
+data/atc.db.
 """
 
 import argparse
 import contextlib
+import csv
 import io
 import json
 import math
@@ -17,10 +17,11 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from pipeline import collector, config, db, detect, feeds, seed_demo
+from pipeline import analytics, collector, config, db, detect, feeds, seed_demo
 
 EGLL = config.AIRPORTS["EGLL"]
 VIDP = config.AIRPORTS["VIDP"]
@@ -480,15 +481,218 @@ class SyntheticTest(DatabaseTest):
         self.assertEqual((self.END + VIDP["utc_offset_s"]) % seed_demo.DAY_S, 0)
 
 
-@unittest.skip("Phase 5: needs analysis/queries.sql and pipeline/analytics.py (FR-ANA-01 to 05)")
 class AnalyticsTest(unittest.TestCase):
-    """The rest of the pipeline row in SRS 13.1."""
+    """FR-ANA-01 to 05: the tables agree with the database and with each other.
+
+    The data is two synthetic days at Delhi plus awkward recorded traffic: aircraft
+    on the ground, and encounters exactly on cell edges and at the airport.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.conn = db.connect(Path(folder.name) / "test.db")
+        cls.addClassCleanup(cls.conn.close)
+        end = seed_demo.last_midnight(VIDP, 1_798_800_000)
+        seed_demo.seed(cls.conn, "VIDP", 2, end)
+        tracker = detect.EncounterTracker()
+        corners = [(0, 0), (-10, 0), (-10, -10), (10, 20), (-0.001, -0.001), (-5, 5)]
+        with cls.conn:
+            for n, (x, y) in enumerate(corners):
+                pair = [cls.at(f"{n}{side}", x + dx, y) for side, dx in (("a", -0.5), ("b", 0.5))]
+                parked = cls.at("parked", 1, 1, on_ground=True, alt_ft=0)
+                collector.record(cls.conn, tracker, "VIDP", source="adsblol", ts=end + n * 30, records=[*pair, parked])
+        cls.reports = {cell: analytics.build_report(cls.conn, "VIDP", 0, cell) for cell in config.REPORT_CELLS_NM}
+        cls.report = cls.reports[5]
+        cls.tables = cls.report["tables"]
+
+    @staticmethod
+    def at(icao24, x, y, **fields):
+        lat, lon = feeds.to_latlon(VIDP, x, y)
+        return raw(icao24, **{"callsign": "TST" + icao24[0], "lat": lat, "lon": lon, **fields})
+
+    def one(self, sql):
+        return self.conn.execute(sql).fetchone()[0]
+
+    def total(self, table, column, tables=None):
+        return sum(r[column] for r in (tables or self.tables)[table])
+
+    # --- Every query ---
 
     def test_every_sql_query_runs(self):
-        pass
+        self.assertEqual(set(analytics.QUERIES), {
+            "airports", "summary", "peak_moment", "flight_counts", "encounter_totals", "hourly", "busiest_hours", "weekday_hour",
+            "hotspots", "density", "altitude_bands", "airlines", "recent_encounters", "data_quality",
+        })  # the list in FR-ANA-02
+        for name in analytics.QUERIES:
+            with self.subTest(name):
+                self.assertTrue(analytics.run_query(self.conn, name, airport="VIDP", since=0, offset=19_800, cell=5))
+
+    def test_queries_run_without_data(self):
+        report = analytics.build_report(self.conn, "KJFK")
+        self.assertEqual((report["data_label"], report["synthetic"], len(report["tables"]["hourly"])), ("no data", False, 24))
+        self.assertEqual(report["findings"]["headline"], "No traffic has been recorded for New York JFK yet.")
+        self.assertEqual(report["findings"]["sentences"], [])
+
+    # --- Totals agree ---
+
+    def test_every_encounter_is_in_exactly_one_cell(self):
+        stored = self.conn.execute("SELECT x_nm, y_nm, kind FROM encounters").fetchall()
+        self.assertTrue(any(e["x_nm"] < 0 and e["y_nm"] < 0 for e in stored))
+        for cell, report in self.reports.items():
+            with self.subTest(cell=cell):
+                expected, lost = Counter(), Counter()
+                for e in stored:
+                    centre = tuple((math.floor(e[axis] / cell) + 0.5) * cell for axis in ("x_nm", "y_nm"))
+                    expected[centre] += 1
+                    lost[centre] += e["kind"] == "LOS"
+                found = {(h["x_nm"], h["y_nm"]): h for h in report["tables"]["hotspots"]}
+                self.assertEqual({k: h["encounters"] for k, h in found.items()}, expected)
+                self.assertEqual({k: h["los"] for k, h in found.items()}, dict(lost))
+
+    def test_encounter_totals_agree_in_every_table(self):
+        totals = self.tables["encounter_totals"][0]
+        self.assertEqual(totals["encounters"], self.one("SELECT COUNT(*) FROM encounters"))
+        self.assertEqual(totals["encounters"], totals["los"] + totals["predicted"])
+        for table in ("hourly", "hotspots", "altitude_bands"):
+            self.assertEqual(self.total(table, "encounters"), totals["encounters"], table)
+        for table in ("hourly", "hotspots"):
+            self.assertEqual(self.total(table, "los"), totals["los"], table)
+
+    def test_traffic_totals_agree_in_every_table(self):
+        airborne = self.one("SELECT COUNT(*) FROM positions WHERE on_ground = 0")
+        self.assertEqual(self.tables["summary"][0]["airborne_positions"], airborne)
+        self.assertEqual(self.tables["summary"][0]["positions"], airborne + 6)  # the parked aircraft
+        self.assertEqual(self.total("altitude_bands", "positions"), airborne)
+        for cell, report in self.reports.items():
+            self.assertEqual(self.total("density", "positions", report["tables"]), airborne, cell)
+        for table in ("hourly", "weekday_hour"):
+            self.assertEqual(self.total(table, "snapshots"), self.tables["summary"][0]["snapshots"])
+            weighted = sum(r["avg_aircraft"] * r["snapshots"] for r in self.tables[table])
+            self.assertAlmostEqual(weighted / airborne, 1, 3, table)
+
+    def test_shares_sum_to_100(self):
+        for column in ("traffic_share", "encounter_share"):
+            self.assertAlmostEqual(self.total("altitude_bands", column), 100, delta=0.03)
+
+    def test_data_quality_accounts_for_every_record(self):
+        for day in self.tables["data_quality"]:
+            dropped = sum(value for name, value in day.items() if name.startswith("dropped_"))
+            self.assertEqual(day["raw_count"], day["kept_count"] + dropped)
+        self.assertEqual(self.total("data_quality", "kept_count"), self.tables["summary"][0]["positions"])
+
+    def test_flights_and_airlines(self):
+        rows = self.conn.execute("SELECT icao24, callsign, airline, ts FROM positions WHERE on_ground = 0")
+        flights = {(r["icao24"], r["callsign"], int((r["ts"] + 19_800) // 86_400), r["airline"]) for r in rows}
+        self.assertEqual(self.tables["flight_counts"][0]["flights"], len(flights))
+        per_airline = Counter(f[3] for f in flights)
+        involved = Counter()
+        for cs1, cs2 in self.conn.execute("SELECT cs1, cs2 FROM encounters"):
+            involved.update({cs1[:3], cs2[:3]})  # a set: one airline twice counts once
+        self.assertEqual(len(self.tables["airlines"]), 10)
+        for a in self.tables["airlines"]:
+            self.assertEqual((a["flights"], a["encounters"]), (per_airline[a["airline"]], involved[a["airline"]]))
+            self.assertAlmostEqual(a["per_1000_flights"], 1000 * a["encounters"] / a["flights"], 1)
+
+    def test_peak_and_busiest_hours(self):
+        peak = self.tables["peak_moment"][0]
+        self.assertEqual(peak["aircraft"], self.one("SELECT MAX(kept_count - ground_count) FROM snapshots"))
+        busiest = self.tables["busiest_hours"]
+        self.assertEqual(len(busiest), 10)
+        self.assertEqual([h["avg_aircraft"] for h in busiest], sorted((h["avg_aircraft"] for h in busiest), reverse=True))
+
+    # --- Time (FR-ANA-03) ---
+
+    def test_local_time(self):
+        cases = [("VIDP", 1_798_763_400, "2027-01-01", 6, 4), ("KJFK", 1_798_763_400, "2026-12-31", 19, 3)]  # 1 Jan 2027, 00:30 UTC
+        for code, ts, day, hour, weekday in cases:
+            with self.subTest(code), contextlib.closing(sqlite3.connect(":memory:")) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.executescript(db.SCHEMA)
+                with conn:
+                    collector.record(conn, detect.EncounterTracker(), code, source="adsblol", ts=ts, records=[])
+                report = analytics.build_report(conn, code)
+                self.assertIn(f"recorded only in the hour from {hour:02d}:00", report["findings"]["headline"])
+                tables = report["tables"]
+                self.assertEqual([h["hour"] for h in tables["hourly"] if h["snapshots"]], [hour])
+                self.assertEqual((tables["weekday_hour"][0]["weekday"], tables["weekday_hour"][0]["hour"]), (weekday, hour))
+                self.assertEqual((tables["busiest_hours"][0]["day"], tables["data_quality"][0]["day"]), (day, day))
+
+    def test_period_counts_back_from_the_latest_data(self):
+        last = self.one("SELECT MAX(ts) FROM snapshots")
+        tables = analytics.build_report(self.conn, "VIDP", 1)["tables"]
+        self.assertEqual(tables["summary"][0]["snapshots"], 2880)
+        self.assertEqual(tables["summary"][0]["first_ts"], last - 86_400 + 30)
+        recent = self.one(f"SELECT COUNT(*) FROM encounters WHERE first_ts > {last - 86_400}")
+        for table in ("encounter_totals", "hourly", "hotspots", "altitude_bands"):
+            self.assertEqual(self.total(table, "encounters", tables), recent, table)
+
+    # --- Findings (FR-ANA-05) ---
 
     def test_findings_agree_with_tables(self):
-        pass
+        f, t = self.report["findings"], self.tables
+        encounters = t["encounter_totals"][0]["encounters"]
+        averages = {h["hour"]: h["avg_aircraft"] for h in t["hourly"]}
+        self.assertEqual(averages[f["busiest_hour"]["hour"]], max(averages.values()))
+        self.assertEqual(averages[f["quietest_hour"]["hour"]], min(averages.values()))
+        self.assertEqual(f["conflict_peak_hour"]["encounters"], max(h["encounters"] for h in t["hourly"]))
+        counts = sorted((h["encounters"] for h in t["hotspots"]), reverse=True)
+        self.assertEqual(f["top_hotspot"]["encounters"], counts[0])
+        self.assertAlmostEqual(f["top_hotspot"]["share_pct"], 100 * counts[0] / encounters, 1)
+        self.assertAlmostEqual(f["top3_share_pct"], 100 * sum(counts[:3]) / encounters, 1)
+        self.assertEqual(f["riskiest_band"]["risk"], max(b["risk"] for b in t["altitude_bands"]))
+        for b in t["altitude_bands"]:
+            self.assertAlmostEqual(b["risk"], b["encounter_share"] / b["traffic_share"], delta=0.01)
+        self.assertAlmostEqual(f["per_1000_flights"], 1000 * encounters / t["flight_counts"][0]["flights"], 1)
+        self.assertIn(f"{f['busiest_hour']['hour']:02d}:00", f["headline"])
+        self.assertIn(f["top_hotspot"]["direction"], f["headline"])
+
+    def test_distance_and_bearing(self):  # FR-ANA-04
+        for x, y, distance, bearing, direction in [
+            (0, 5, 5, 0, "north"), (3, 4, 5, 37, "north-east"), (5, 0, 5, 90, "east"), (0, -5, 5, 180, "south"),
+            (-5, 0, 5, 270, "west"), (-0.01, 5, 5, 0, "north"), (-3, 5, 5.8, 329, "north-west"), (-1, 5, 5.1, 349, "north"),
+        ]:
+            with self.subTest(x=x, y=y):
+                self.assertEqual(analytics.from_airport(x, y), {"distance_nm": distance, "bearing_deg": bearing})
+                self.assertEqual(analytics.compass(bearing), direction)
+
+    # --- Labels and export (FR-ANA-07 to 09) ---
+
+    def test_synthetic_label(self):
+        self.assertEqual(self.report["data_label"], "includes synthetic demo data")
+        self.assertEqual(analytics.airports_with_data(self.conn)[0]["synthetic"], True)
+        self.assertEqual(analytics.data_label({"snapshots": 5, "synthetic_snapshots": 5}), "synthetic demo data")
+        self.assertEqual(analytics.data_label({"snapshots": 5, "synthetic_snapshots": 0}), "recorded traffic")
+        self.assertIn("(includes synthetic demo data)", analytics.to_text(self.report))
+
+    def test_csv(self):
+        for name, rows in self.tables.items():
+            with self.subTest(name):
+                read = list(csv.DictReader(io.StringIO(analytics.to_csv(rows))))
+                self.assertEqual(read, [{k: "" if v is None else str(v) for k, v in row.items()} for row in rows])
+        self.assertEqual(analytics.to_csv([]), "")
+        self.assertEqual(analytics.to_csv([{"cs1": "=1+1", "x": -5}]), "cs1,x\r\n'=1+1,-5\r\n")  # text, not a formula
+
+    def test_command_line(self):
+        out = self.conn.execute("PRAGMA database_list").fetchone()["file"]
+        folder = Path(out).parent
+        argv = ["analytics", "--airport", "vidp", "--days", "0", "--cell", "10", "--csv", str(folder / "csv"), "--json", str(folder / "r.json")]
+        printed = io.StringIO()
+        with mock.patch.dict("os.environ", {"ATC_DB": out}), mock.patch("sys.argv", argv), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+            analytics.main()
+        self.assertIn(self.report["findings"]["headline"].split(";")[0], printed.getvalue())
+        self.assertEqual(json.loads((folder / "r.json").read_text(encoding="utf-8")), self.reports[10])
+        self.assertEqual(len(list((folder / "csv").glob("VIDP-*-synthetic-demo-data.csv"))), len(self.tables))
+
+    def test_bundled_demo_report(self):
+        demo = json.loads((config.WEB_DIR / "data" / "demo-report.json").read_text(encoding="utf-8"))
+        self.assertEqual((demo["airport"]["code"], demo["data_label"], demo["period"]["days"]), ("VIDP", "synthetic demo data", 7))
+        self.assertEqual(demo["tables"]["summary"][0]["snapshots"], 7 * 2880)
+        self.assertEqual(demo.keys(), self.report.keys())
+        for name, rows in self.tables.items():  # the columns the dashboard expects
+            self.assertEqual(demo["tables"][name][0].keys(), rows[0].keys(), name)
 
 
 if __name__ == "__main__":

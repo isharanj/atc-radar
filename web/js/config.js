@@ -26,7 +26,7 @@ ATC.config = {
   // FR-RAD-02: selectable range -> ring spacing for FR-RAD-01, both in NM.
   RING_SPACING_NM: { 20: 5, 40: 10, 60: 10, 100: 20, 150: 25 },
   SPEEDS: [1, 2, 4, 8], // FR-RAD-10
-  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false, source: "adsblol" },
+  DEFAULTS: { airport: "VIDP", range: 60, speed: 1, traffic: 12, lowFilter: true, autoResolve: false, hotspots: false, source: "adsblol" },
   STORAGE_KEY: "atc-radar-settings", // FR-RAD-13
 
   // FR-RAD-09 flight model (Appendix B).
@@ -83,6 +83,22 @@ ATC.config = {
     DROP_S: 60,
     HEALTH_TIMEOUT_MS: 3000,
     TIMEOUT_MS: 50000, // longer than the server's own login and feed timeouts together
+  },
+
+  // Analytics dashboard and radar hotspots (SRS 8). Server-side copies in pipeline/config.py.
+  ANALYTICS: {
+    CELLS_NM: [2, 5, 10], // FR-ANA-04
+    CELL_NM: 5,
+    SYNTHETIC_LABEL: "synthetic demo data", // FR-ANA-08
+    MAP_NM: 60, // the recorded area
+    MAP_RING_NM: 10,
+    MAP_MAX_PX: 640,
+    CIRCLE_CELLS: 0.9, // radius of the biggest hotspot circle, in grid cells
+    CIRCLE_MIN_PX: 3,
+    HIT_PX: 12,
+    TOP: 5, // hotspots listed beside the map
+    NUMBERED: 3,
+    COLLECTOR_EVERY_MS: 15000,
   },
 
   // Conflict engine (SRS 5.3, 5.4).

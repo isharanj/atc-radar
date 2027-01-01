@@ -28,6 +28,7 @@
     <label class="field">Traffic <input id="traffic" type="range"> <output id="traffic-value" for="traffic"></output></label>
     <button id="pause" type="button">Pause</button>
     <button id="inject" type="button">Inject conflict</button>
+    <a id="analytics-link" class="link" href="analytics.html">Analytics</a>
   </header>
 
   <main>
@@ -59,6 +60,8 @@
         </div>
         <label class="check"><input type="checkbox" id="low-filter"> Ignore traffic below 2,500 ft</label>
         <label class="check"><input type="checkbox" id="auto-resolve"> Resolve conflicts automatically</label>
+        <label class="check"><input type="checkbox" id="hotspots" aria-describedby="hotspots-note"> Show recorded conflict hotspots</label>
+        <p id="hotspots-note" class="hint" role="status"></p>
       </section>
 
       <section>

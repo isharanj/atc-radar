@@ -98,6 +98,14 @@ COLLECT_INTERVAL_S = 15
 COLLECT_INTERVAL_MIN_S = 5
 ENCOUNTER_CLOSE_GAP_S = 60
 
+# --- Analytics (SRS 8 and 10.2) -----------------------------------------------
+QUERIES_FILE = ROOT_DIR / "analysis" / "queries.sql"
+REPORT_CELLS_NM = (2, 5, 10)
+REPORT_CELL_NM = 5
+REPORT_DAYS = 7
+REPORT_DAYS_MAX = 3_650
+SYNTHETIC_LABEL = "synthetic demo data"  # FR-ANA-08
+
 # --- Synthetic traffic (SRS 7.1, used by FR-PIP-09) ---------------------------
 # Where SRS 7.1 gives no number, the value is a plausible one and says "chosen".
 # Pairs are (lowest, highest) unless noted; bearings are degrees from the airport.

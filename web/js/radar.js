@@ -35,7 +35,7 @@
     const css = getComputedStyle(document.documentElement);
     const colour = (name) => css.getPropertyValue("--" + name).trim();
     const COL = {};
-    for (const n of ["bg", "text", "dim", "grid", "green", "amber", "red", "cyan"]) COL[n] = colour(n);
+    for (const n of ["bg", "text", "dim", "grid", "green", "amber", "red", "cyan", "encounter"]) COL[n] = colour(n);
     const FONT = `${FONT_PX}px ${colour("mono")}`;
     const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -76,6 +76,7 @@
       if (!view.paused && !calm.matches) drawSweep(cx, cy, radius, view.now);
       drawScope(view, cx, cy, radius, scale);
       drawRunway(view, toPx);
+      drawHotspots(view.hotspots, toPx, scale);
       for (const c of view.conflicts) drawConflict(c, view, toPx, scale);
       drawAircraft(view, toPx);
     }
@@ -147,6 +148,20 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(view.code, c.x + side.x * 26, c.y - side.y * 18);
+    }
+
+    /** FR-ANA-10: recorded hotspot cells, as translucent circles under the traffic. */
+    function drawHotspots({ cells, cellNm }, toPx, scale) {
+      ctx.fillStyle = COL.encounter;
+      ctx.globalAlpha = 0.35;
+      for (const cell of cells) {
+        const p = toPx({ x: cell.x_nm, y: cell.y_nm });
+        const r = geo.hotspotRadius(cell.encounters, cells[0].encounters, cellNm) * scale;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(C.ANALYTICS.CIRCLE_MIN_PX, r), 0, 2 * Math.PI);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
     /** FR-CON-13: protected zones, joining line, closest-point marks, countdown. */

@@ -6,8 +6,8 @@ Run it from any folder with: python server.py [--collect EGLL,OMDB]
 Routes so far (SRS 10.2): static files, GET /api/health, and the live data
 proxy GET /api/adsblol and GET /api/opensky. The proxy exists because the feeds
 do not let a browser page call them directly. --collect also records traffic in
-a background thread, reported at GET /api/collector. Later phases add the
-analytics and command APIs.
+a background thread, reported at GET /api/collector. GET /api/analytics/airports,
+/report and /export serve the recorded history. Later phases add the command API.
 
 Uses only the Python standard library (C-02).
 """
@@ -15,14 +15,16 @@ Uses only the Python standard library (C-02).
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from pipeline import config  # NFR-MNT-02: address and paths come from config
+from pipeline import analytics, config, db  # NFR-MNT-02: address and paths come from config
 from pipeline.collector import Collector, airport_codes, interval_seconds
 from pipeline.feeds import FeedError, adsblol_url, request_json
 
@@ -147,6 +149,46 @@ def fetch_opensky(url):
 FEED_ROUTES = {"/api/adsblol": get_adsblol, "/api/opensky": get_opensky}
 
 
+# --- Analytics (FR-ANA-06, FR-ANA-07, SRS 10.2) ---------------------------------
+
+
+def read_report(query):
+    """The report for airport, days and cell. Raises ValueError if one is missing or wrong."""
+    given = parse_qs(query)
+    (code,), (days,), (cell,) = (given.get(name, ()) for name in ("airport", "days", "cell"))
+    days, cell = int(days), int(cell)
+    if code not in config.AIRPORTS or not 0 <= days <= config.REPORT_DAYS_MAX or cell not in config.REPORT_CELLS_NM:
+        raise ValueError("report options")
+    with closing(db.connect()) as conn:
+        return analytics.build_report(conn, code, days, cell)
+
+
+def get_airports(query):
+    """GET /api/analytics/airports"""
+    with closing(db.connect()) as conn:
+        return {"body": json.dumps(analytics.airports_with_data(conn))}
+
+
+def get_report(query):
+    """GET /api/analytics/report"""
+    return {"body": json.dumps(read_report(query))}
+
+
+def get_export(query):
+    """GET /api/analytics/export: one report table as a CSV download."""
+    (table,) = parse_qs(query).get("table", ())
+    if table not in analytics.REPORT_TABLES:
+        raise ValueError("table")
+    report = read_report(query)
+    return {"body": analytics.to_csv(report["tables"][table]), "filename": analytics.csv_name(report, table)}
+
+
+ANALYTICS_ROUTES = {
+    "/api/analytics/airports": get_airports,
+    "/api/analytics/report": get_report,
+    "/api/analytics/export": get_export,
+}
+
 collector = Collector([])  # idle; main() replaces it when --collect is given (FR-PIP-08)
 
 
@@ -179,6 +221,8 @@ class RadarHandler(SimpleHTTPRequestHandler):
             self.send_json(collector.status())  # FR-PIP-08
         elif url.path in FEED_ROUTES:
             self.send_feed(FEED_ROUTES[url.path], url.query)
+        elif url.path in ANALYTICS_ROUTES:
+            self.send_analytics(ANALYTICS_ROUTES[url.path], url.query)
         else:
             super().do_GET()  # SRS 10.2: unknown routes fall through to static files
 
@@ -193,13 +237,26 @@ class RadarHandler(SimpleHTTPRequestHandler):
         else:
             self.send_body(body)
 
+    def send_analytics(self, route, query):
+        try:
+            answer = route(query)
+        except ValueError:
+            self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
+        except sqlite3.Error as err:
+            self.log_error("database error: %s", err)
+            self.send_json({"error": "database error"}, 500)
+        else:
+            self.send_body(answer["body"].encode("utf-8"), filename=answer.get("filename"))
+
     def send_json(self, payload, status=200):
         self.send_body(json.dumps(payload).encode("utf-8"), status)
 
-    def send_body(self, body, status=200):
-        """Send JSON bytes that are never cached (SRS section 10)."""
+    def send_body(self, body, status=200, filename=None):
+        """Send JSON bytes, or a CSV download when filename is given. Never cached (SRS section 10)."""
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/csv; charset=utf-8" if filename else "application/json")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         try:

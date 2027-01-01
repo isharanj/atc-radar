@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<!-- web/analytics.html: the traffic analytics dashboard (FR-ANA-06, SRS 10.1).
+     Structure only; js/analytics.js fills it. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATC Analytics</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" media="print" onload="this.media='all'"
+        href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=JetBrains+Mono&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="analytics.css">
+</head>
+<body class="analytics">
+  <header class="topbar">
+    <h1>ATC Analytics</h1>
+    <label class="field">Airport <select id="airport"></select></label>
+    <label class="field">Period
+      <select id="days">
+        <option value="1">24 hours</option>
+        <option value="7" selected>7 days</option>
+        <option value="0">All data</option>
+      </select>
+    </label>
+    <label class="field">Grid <select id="cell"></select></label>
+    <a class="link" href="/">Radar</a>
+  </header>
+
+  <main>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div id="report" hidden>
+      <section class="lead">
+        <p id="data-label" class="data-label"></p>
+        <h2 id="headline"></h2>
+        <ul id="sentences"></ul>
+      </section>
+
+      <dl id="kpis" class="kpis"></dl>
+
+      <div class="row wide-left">
+        <section class="box">
+          <h2>Where conflicts happen</h2>
+          <ul class="key">
+            <li class="key-traffic">Traffic density</li>
+            <li class="key-encounter">Encounters; a bigger circle means more</li>
+          </ul>
+          <div id="map" class="chart"></div>
+          <details><summary>Show as a table</summary><div id="hotspots-table" class="scroll"></div></details>
+        </section>
+        <section class="box">
+          <h2>Top 5 hotspots</h2>
+          <ol id="top-hotspots" class="top"></ol>
+        </section>
+      </div>
+
+      <div class="row">
+        <section class="box">
+          <h2>Average airborne aircraft by local hour</h2>
+          <div id="hourly-traffic" class="chart"></div>
+        </section>
+        <section class="box">
+          <h2>Encounters by local hour</h2>
+          <div id="hourly-encounters" class="chart"></div>
+        </section>
+      </div>
+      <details class="box"><summary>Show both hourly charts as a table</summary><div id="hourly-table" class="scroll"></div></details>
+
+      <div class="row wide-left">
+        <section class="box">
+          <h2>Average airborne aircraft by weekday and hour</h2>
+          <div id="heatmap" class="chart"></div>
+          <details><summary>Show as a table</summary><div id="heatmap-table" class="scroll"></div></details>
+        </section>
+        <section class="box">
+          <h2>Altitude bands: share of traffic and of encounters</h2>
+          <ul class="key">
+            <li class="key-traffic">Traffic</li>
+            <li class="key-encounter">Encounters</li>
+          </ul>
+          <div id="bands" class="chart"></div>
+          <details><summary>Show as a table</summary><div id="bands-table" class="scroll"></div></details>
+        </section>
+      </div>
+
+      <div class="row wide-right">
+        <section class="box">
+          <h2>Airlines with most flights</h2>
+          <div id="airlines-table" class="scroll"></div>
+        </section>
+        <section class="box">
+          <h2>Recent encounters</h2>
+          <div id="recent-table" class="scroll"></div>
+        </section>
+      </div>
+
+      <section class="box">
+        <h2>Ten busiest hours</h2>
+        <div id="busiest-table" class="scroll"></div>
+      </section>
+
+      <section class="box">
+        <h2>Data quality</h2>
+        <div id="quality-table" class="scroll"></div>
+      </section>
+    </div>
+
+    <section class="box">
+      <h2>Collector</h2>
+      <p id="collector" class="hint"></p>
+    </section>
+  </main>
+
+  <div id="tip" class="tip" hidden></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/geo.js"></script>
+  <script src="js/analytics.js"></script>
+</body>
+</html>
