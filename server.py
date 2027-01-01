@@ -7,7 +7,9 @@ Routes so far (SRS 10.2): static files, GET /api/health, and the live data
 proxy GET /api/adsblol and GET /api/opensky. The proxy exists because the feeds
 do not let a browser page call them directly. --collect also records traffic in
 a background thread, reported at GET /api/collector. GET /api/analytics/airports,
-/report and /export serve the recorded history. Later phases add the command API.
+/report and /export serve the recorded history. POST /api/command parses a
+controller instruction, POST /api/command/outcome records what became of it, and
+GET /api/ai/status describes the parser.
 
 Uses only the Python standard library (C-02).
 """
@@ -24,6 +26,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from ai import config as ai_config
+from ai import parser as ai_parser
 from pipeline import analytics, config, db  # NFR-MNT-02: address and paths come from config
 from pipeline.collector import Collector, airport_codes, interval_seconds
 from pipeline.feeds import FeedError, adsblol_url, request_json
@@ -189,6 +193,22 @@ ANALYTICS_ROUTES = {
     "/api/analytics/export": get_export,
 }
 
+# --- Commands (FR-AI-03, FR-AI-17, SRS 10.2) --------------------------------------
+
+
+def post_command(body):
+    """POST /api/command"""
+    return ai_parser.handle(*ai_parser.read_request(body))
+
+
+def post_outcome(body):
+    """POST /api/command/outcome"""
+    ai_parser.record_outcome(body)
+    return {"ok": True}
+
+
+COMMAND_ROUTES = {"/api/command": post_command, "/api/command/outcome": post_outcome}
+
 collector = Collector([])  # idle; main() replaces it when --collect is given (FR-PIP-08)
 
 
@@ -219,12 +239,48 @@ class RadarHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": True})  # SRS 10.2; live.js relies on it (FR-LIV-02)
         elif url.path == "/api/collector":
             self.send_json(collector.status())  # FR-PIP-08
+        elif url.path == "/api/ai/status":
+            self.answer(ai_parser.status)  # FR-AI-17
         elif url.path in FEED_ROUTES:
             self.send_feed(FEED_ROUTES[url.path], url.query)
         elif url.path in ANALYTICS_ROUTES:
             self.send_analytics(ANALYTICS_ROUTES[url.path], url.query)
         else:
             super().do_GET()  # SRS 10.2: unknown routes fall through to static files
+
+    def do_POST(self):
+        route = COMMAND_ROUTES.get(urlsplit(self.path).path)
+        if route:
+            self.answer(lambda: route(self.read_json()))
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def read_json(self):
+        """The request body as JSON. Raises ValueError if it is too big or wrong (NFR-SEC-04)."""
+        length = int(self.headers.get("Content-Length", ""))
+        if not 0 <= length <= ai_config.BODY_MAX_BYTES:
+            self.rfile.read(max(0, min(length, ai_config.BODY_DISCARD_BYTES)))
+            raise ValueError("body size")
+        body = self.rfile.read(length)
+        # A page from another website cannot send this type without permission, which is never given.
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("content type")
+        try:
+            return json.loads(body)
+        except RecursionError as err:
+            raise ValueError("nested too deeply") from err
+
+    def answer(self, route):
+        """Send what route() returns as JSON, or an error."""
+        try:
+            payload = route()
+        except ValueError:
+            self.send_json({"error": "bad parameters"}, 400)  # SRS 10.2
+        except sqlite3.Error as err:
+            self.log_error("database error: %s", err)
+            self.send_json({"error": "database error"}, 500)
+        else:
+            self.send_json(payload)
 
     def send_feed(self, route, query):
         """Answer with the feed's own JSON, or an error the browser can explain."""

@@ -1,8 +1,43 @@
 """ai/config.py: fixed settings for the command parser (NFR-MNT-02).
 
 Limits come from SRS Appendix B and airline names from Appendix C. The browser's
-copy of the limits is in web/js/config.js. Phase 7 adds the Gemini settings.
+copy of the limits is in web/js/config.js. The API key is read when it is needed,
+so a key added to .env works without a restart. It is never stored here.
 """
+
+import re
+from pathlib import Path
+
+from pipeline.config import env
+
+# --- Gemini (FR-AI-05 to FR-AI-07, SRS 10.3, Appendix B) ---------------------------
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+TEMPERATURE = 0
+BUDGET_S = 8  # for one command, including every retry
+RETRY_DELAY_S = 1  # before the one retry after a 5xx
+RATE_LIMIT_WAIT_S = 30  # chosen: after a 429 that gives no waiting time
+RATE_LIMIT_WAIT_MAX_S = 3_600  # chosen
+REPLY_MAX_BYTES = 200_000  # chosen: a parse is under 1 KB
+
+
+def api_key():
+    return env("GEMINI_API_KEY")
+
+
+def model():
+    return env("GEMINI_MODEL") or DEFAULT_MODEL
+
+
+# The system prompt. Its version is in its header line, so text and version change together.
+PROMPT_FILE = Path(__file__).parent / "prompts" / "command_parser.md"
+_HEADER, PROMPT = PROMPT_FILE.read_text(encoding="utf-8").split("\n", 1)
+PROMPT_VERSION = re.search(r"version (\d+(?:\.\d+)*)", _HEADER)[1]
+
+# --- Request limits (FR-AI-03, NFR-SEC-04) -------------------------------------------
+TEXT_MAX_CHARS = 300
+BODY_MAX_BYTES = 16 * 1024
+BODY_DISCARD_BYTES = 1024 * 1024  # chosen: read and dropped, so that the browser sees the 400
 
 # --- Guardrail limits (Appendix B, used by FR-AI-09). Pairs are (lowest, highest). ---
 ALTITUDE_FT = (1_000, 45_000)

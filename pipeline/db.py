@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pipeline import config
 
-# Copied from SRS 11.2. command_log is filled from Phase 7 on.
+# Copied from SRS 11.2.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
   id INTEGER PRIMARY KEY, airport TEXT NOT NULL, source TEXT NOT NULL,  -- adsblol | opensky | synthetic
@@ -63,6 +63,11 @@ ENCOUNTER_COLUMNS = (
     "x_nm", "y_nm", "lat", "lon", "snapshots", "open", "synthetic",
 )
 
+COMMAND_COLUMNS = (
+    "ts", "text", "normalized", "source", "model", "prompt_version", "output_mode", "raw_output", "status", "callsign",
+    "readback", "issues", "latency_ms", "fallback_reason",
+)
+
 
 def insert_sql(table, columns):
     return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(':' + c for c in columns)})"
@@ -71,6 +76,7 @@ def insert_sql(table, columns):
 INSERT_SNAPSHOT = insert_sql("snapshots", SNAPSHOT_COLUMNS)
 INSERT_POSITION = f"INSERT INTO positions ({', '.join(POSITION_COLUMNS)}) VALUES ({', '.join('?' * len(POSITION_COLUMNS))})"
 INSERT_ENCOUNTER = insert_sql("encounters", ENCOUNTER_COLUMNS)
+INSERT_COMMAND = insert_sql("command_log", COMMAND_COLUMNS)
 UPDATE_ENCOUNTER = f"UPDATE encounters SET {', '.join(f'{c} = :{c}' for c in ENCOUNTER_COLUMNS)} WHERE id = :id"
 
 
@@ -109,6 +115,21 @@ def save_encounters(conn, airport, encounters, synthetic=False):
 def close_open_encounters(conn):
     """FR-PIP-06: nothing stays open after a restart. Returns how many were closed."""
     return conn.execute("UPDATE encounters SET open = 0 WHERE open = 1").rowcount
+
+
+def save_command(conn, values):
+    """FR-AI-17: one row for one command. Returns its id."""
+    return conn.execute(INSERT_COMMAND, values).lastrowid
+
+
+def save_outcome(conn, command_id, executed, safety_warning):
+    """Record what happened to a command (SRS 11.2). False if it is not one that could run."""
+    sql = "UPDATE command_log SET executed = ?, safety_warning = ? WHERE id = ? AND status = 'ok'"
+    return conn.execute(sql, (int(executed), int(safety_warning), command_id)).rowcount == 1
+
+
+def count_commands(conn, since):
+    return conn.execute("SELECT COUNT(*) FROM command_log WHERE ts >= ?", (since,)).fetchone()[0]
 
 
 def delete_synthetic(conn, airport):
