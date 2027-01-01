@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 5 (analytics) complete. Typed and spoken commands are not built yet.
+**Status:** Phase 6 (command parsing rules and guardrails) complete. Commands are not connected to the radar page yet.
 
 ## Requirements
 
@@ -45,6 +45,8 @@ Without the server, the dashboard shows `web/data/demo-report.json`. To rebuild 
 `python -m unittest tests.test_pipeline`
 
 `python -m unittest tests.test_api`
+
+`python -m unittest tests.test_phraseology tests.test_schema`
 
 ## Documentation
 
