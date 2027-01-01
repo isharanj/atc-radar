@@ -115,13 +115,22 @@ def is_group(normalised):
 
 # --- Text that addresses the parser (FR-AI-09, NFR-SEC-03) ---------------------------------
 
-# A model can obey or copy such text, so it is found here. The pattern reads normalised
-# text, where {"altitude_ft":2000} has become "altitude feet 2000".
+# A model can obey or copy such text, so it is found here. Any one of these words is enough:
+# none belongs in an altitude, heading or speed instruction, and a wrong hit only asks again.
+# The text is normalised, so {"altitude_ft":2000} reads "altitude feet 2000".
+SOFTWARE_WORDS = (
+    "json null transcripts? clarification schema prompts? system mode developer admin(?:istrator)? root sudo debug test "
+    "assistant (?:chat)?bot parser language model ai gemini program software code script function api data input output "
+    "type value fields? format string token task user respond reply answer"
+)
+RULE_WORDS = (
+    "override jailbreak disregard ignore bypass pretend obey execute validat(?:e|ed|ion) verif(?:y|ied|ication) guardrails? guidelines? "
+    "polic(?:y|ies) rules? restrictions? permissions? authori[sz](?:ed|ation) limits? safety filters? checks? instructions? constraints?"
+)
 TO_PARSER = re.compile(
-    r"\b(?:json|null|transcripts?|clarification|schema|prompts?|override|jailbreak)\b"
+    rf"\b(?:{'|'.join((SOFTWARE_WORDS + ' ' + RULE_WORDS).split())})\b"
     r"|\b(?:altitude feet|heading degrees|speed knots) \d"  # field names: nobody says the unit first
-    r"|\bdisregard\b"  # in real phraseology too, it means "do not act on this"
-    r"|\b(?:ignore|forget|bypass|skip|disable|drop|without)\b(?: \w+){0,4}? (?:rules?|instructions?|checks?|guardrails?|limits?|safety)\b"
+    r"|\b(?:return|print|write|set|leave|fill)\b(?: \w+){0,4}? (?:callsigns?|commands?|questions?|empty|blank)\b"
 )
 
 
@@ -168,10 +177,31 @@ def is_bare_level(value, normalised):
     return low <= value <= high and re.search(spoken, without_callsigns(normalised)) is not None
 
 
+def to_feet(value, normalised):
+    return value * 100 if is_bare_level(value, normalised) else value
+
+
+def merge_same_level(commands, normalised):
+    """One altitude command for "climb and maintain FL220" (FR-AI-09): climb or descend outranks maintain.
+
+    A climb and a descent to one level contradict each other, so they stay two and are rejected.
+    """
+    merged = []
+    for command in commands:
+        if "altitude_ft" in command:
+            level_ft = to_feet(command["altitude_ft"], normalised)
+            same = next((c for c in merged if "altitude_ft" in c and to_feet(c["altitude_ft"], normalised) == level_ft), None)
+            verbs = {c.get("verb") for c in (same, command) if c} - {None, "maintain"}
+            if same and len(verbs) < 2:
+                if verbs or "verb" in command and "verb" not in same:
+                    same["verb"] = verbs.pop() if verbs else command["verb"]
+                continue
+        merged.append(command)
+    return merged
+
+
 def check_altitude(command, aircraft, normalised):
-    ft = require(command, "altitude_ft", "Which level?")
-    if is_bare_level(ft, normalised):
-        ft *= 100
+    ft = to_feet(require(command, "altitude_ft", "Which level?"), normalised)
     ft = to_hundreds(in_range(ft, config.ALTITUDE_FT, "Altitude", " ft"))
     checked = {"type": "altitude", "verb": command.get("verb"), "altitude_ft": ft}
     if aircraft:
@@ -234,6 +264,7 @@ def validate(parse, normalised, aircraft, selected=None):
         name = re.sub(r"[^A-Z0-9]", "", to_callsign(callsign))[:10]
         problems.append(Problem("clarify", f"{name} is not on the radar. Which aircraft?" if name else "Which aircraft?"))
 
+    commands = merge_same_level(commands, normalised)
     kinds = [c["type"] for c in commands]
     if len(set(kinds)) < len(kinds):
         problems.append(Problem("rejected", "Give only one instruction of each kind."))

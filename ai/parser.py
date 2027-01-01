@@ -1,7 +1,7 @@
 """ai/parser.py: from the controller's words to a checked command, and its log entry.
 
   read_request()   check the body of POST /api/command (FR-AI-03, NFR-SEC-04)
-  parse_command()  normalise -> Gemini or rules -> guardrails
+  parse_command()  normalise -> Gemini or rules, in the order of PARSER_MODE -> guardrails
   handle()         parse_command() plus a command_log row (FR-AI-17, NFR-OBS-01)
 
 Whatever goes wrong with Gemini, the rules answer instead (FR-AI-07). Both answers
@@ -104,11 +104,27 @@ def keep_callsign(parse, normalised, aircraft):
     return parse
 
 
+def read_with_rules(normalised, aircraft, selected):
+    """The checked result of the rule-based parser (FR-AI-08), with its parse as raw_output."""
+    parse = rules.parse(normalised)
+    return {**schema.validate(parse, normalised, aircraft, selected), "raw_output": json.dumps(parse)}
+
+
+def ms_since(start):
+    return round((time.perf_counter() - start) * 1000)
+
+
 def parse_command(text, context):
     """Parse and check one instruction. Returns everything command_log stores except ts."""
     start = time.perf_counter()
     normalised = normalise(text)
     aircraft, selected = context["aircraft"], context.get("selected")
+    by_rules = None
+    if config.PARSER_MODE == "rules-first":
+        by_rules = read_with_rules(normalised, aircraft, selected)
+        if by_rules["status"] == "ok":
+            by_rules |= {"source": "rules", "model": None, "prompt_version": None, "output_mode": None, "fallback_reason": None}
+            return {"text": text, "normalized": normalised, **by_rules, "latency_ms": ms_since(start)}
     used = {"source": "gemini", "model": config.model(), "prompt_version": config.PROMPT_VERSION, "output_mode": None, "fallback_reason": None}
     try:
         raw, used["output_mode"] = gemini.ask(build_prompt(normalised, aircraft))
@@ -122,11 +138,9 @@ def parse_command(text, context):
         else:
             log.warning("Gemini: %s, using the rules", err if isinstance(err, GeminiError) else "answer does not fit the schema")
         used |= {"source": "rules", "fallback_reason": reason, "output_mode": None}
-        parse = rules.parse(normalised)
-        raw = json.dumps(parse)
-        checked = schema.validate(parse, normalised, aircraft, selected)
-    latency = round((time.perf_counter() - start) * 1000)
-    return {"text": text, "normalized": normalised, **used, **checked, "raw_output": raw, "latency_ms": latency}
+        checked = by_rules or read_with_rules(normalised, aircraft, selected)
+        raw = checked["raw_output"]
+    return {"text": text, "normalized": normalised, **used, **checked, "raw_output": raw, "latency_ms": ms_since(start)}
 
 
 # --- API (SRS 10.2) ------------------------------------------------------------------------------

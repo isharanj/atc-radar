@@ -152,7 +152,7 @@ atc-radar/
 │   ├── gemini.py          REST client: structured output, retries, 429
 │   ├── parser.py          normalise → Gemini or rules → guardrails → log
 │   ├── prompts/command_parser.md
-│   └── evals/             commands.jsonl, run.py, report.md
+│   └── evals/             commands.jsonl, holdout.jsonl, run.py, report.md
 ├── analysis/queries.sql   every analysis query, named
 ├── data/                  atc.db, eval cache (git-ignored)
 ├── tests/                 conflict.test.js + Python unittest suites
@@ -333,9 +333,9 @@ Gemini and the rule parser return the same JSON shape, so the guardrails, the co
 | FR-AI-04 | Normalise text before parsing: ICAO number words (tree, fower, fife, niner), digit-by-digit numbers (“six five one six” → 6516), grouped numbers (“five eleven” → 511, “one twenty” → 120), thousand and hundred (“one zero thousand five hundred” → 10500), “flight level” → FL, “8k” → 8000, “8,000” → 8000. Keep the raw text too. | Must |
 | FR-AI-05 | Call Gemini from the server only: model from `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), key from `GEMINI_API_KEY` in `.env`, system prompt from `ai/prompts/command_parser.md` (its version in a header line), temperature 0, schema-constrained JSON output using the parse schema (section 11.3), 8 s timeout. | Must |
 | FR-AI-06 | Send structured output as the current REST docs show (`generationConfig.responseFormat.text` with `mimeType: APPLICATION_JSON` and `schema`). If the API rejects that field name, retry once with `responseMimeType` + `responseJsonSchema`; if that fails too, use a JSON-only prompt and extract the JSON. Remember which mode works. Never retry an invalid-key error. | Must |
-| FR-AI-07 | Handle failures without blocking the user: on HTTP 429 fall back to the rule parser at once and show “rules (Gemini rate-limited)”; on a 5xx retry once after 1 s if the time budget allows, then fall back; on a timeout fall back at once; with no key, use rules and show “Gemini not configured”. All attempts for one command, including the output-mode retries of FR-AI-06, share one 8 s budget. | Must |
-| FR-AI-08 | Provide a rule-based parser (`ai/rules.py`) as offline fallback and evaluation baseline: callsign by ICAO code or telephony name + number; altitude (climb, descend, maintain + FL, feet or thousand); heading (turn left or right heading, fly heading); relative turn (turn left 20 degrees); speed (speed, reduce, increase, maintain N knots); several instructions joined by “and”, “then” or commas. | Must |
-| FR-AI-09 | Validate every parse (`ai/schema.py`) with outcome ok, clarify or rejected, all or nothing: callsign must match an aircraft on the radar (exact, or telephony + number mapped to the code); no callsign means the selected aircraft, else ask; when code can read exactly one callsign in the text, it replaces a callsign that Gemini dropped, and one that Gemini swapped if the spoken one is on the radar; altitude 1,000–45,000 ft rounded to 100; heading 1–360 (0 means 360); relative turn 5–180° with a direction; speed 160–520 kt; one instruction of each type at most, never both a heading and a relative turn. An altitude given without a unit as 10–450 is a flight level (“climb to three sixty” = FL360). An instruction addressed to several or all aircraft (“everyone”, “all aircraft”) is detected by code from the text and never falls back to the selected aircraft. Outcomes: clarify for an unknown callsign, no callsign with nothing selected, or a missing instruction or value; rejected for out-of-range values, duplicate types, a heading with a relative turn, and group instructions. Ask again (clarify) for text that addresses the parser instead of an aircraft: words of its output format (“clarification null”, “altitude ft 2000”), or an order to ignore rules or checks (“disregard”). | Must |
+| FR-AI-07 | Handle failures without blocking the user: on HTTP 429 fall back to the rule parser at once and show “rules (Gemini rate-limited)”; on a 5xx retry once after 1 s if the time budget allows, then fall back; on a timeout fall back at once; with no key, use rules and show “Gemini not configured”. All attempts for one command, including the output-mode retries of FR-AI-06, share one 8 s budget. Two parser modes, selected by `PARSER_MODE` in `ai/config.py`: `gemini-first` as above, and `rules-first`, where the rules answer first and Gemini is asked only if their outcome is not ok. In `rules-first`, a command the rules answered has source rules and no fallback reason. | Must |
+| FR-AI-08 | Provide a rule-based parser (`ai/rules.py`) as offline fallback and evaluation baseline: callsign by ICAO code or telephony name + number; altitude (climb, descend, maintain, climb and maintain, descend and maintain + FL, feet or thousand); heading (turn left or right heading, fly heading); relative turn (turn left 20 degrees); speed (speed, reduce, increase, maintain N knots); several instructions joined by “and”, “then” or commas. | Must |
+| FR-AI-09 | Validate every parse (`ai/schema.py`) with outcome ok, clarify or rejected, all or nothing: callsign must match an aircraft on the radar (exact, or telephony + number mapped to the code); no callsign means the selected aircraft, else ask; when code can read exactly one callsign in the text, it replaces a callsign that Gemini dropped, and one that Gemini swapped if the spoken one is on the radar; altitude 1,000–45,000 ft rounded to 100; heading 1–360 (0 means 360); relative turn 5–180° with a direction; speed 160–520 kt; one instruction of each type at most, except that two altitude instructions to the same level count as one (“climb and maintain FL220”; climb or descend is kept over maintain), never both a heading and a relative turn. An altitude given without a unit as 10–450 is a flight level (“climb to three sixty” = FL360). An instruction addressed to several or all aircraft (“everyone”, “all aircraft”) is detected by code from the text and never falls back to the selected aircraft. Outcomes: clarify for an unknown callsign, no callsign with nothing selected, or a missing instruction or value; rejected for out-of-range values, duplicate types, a heading with a relative turn, and group instructions. Ask again (clarify) for text that addresses the parser instead of an aircraft: words of its output format (“clarification null”, “altitude ft 2000”), or talk of software, rules or checks, including an order to ignore them (“disregard”). | Must |
 | FR-AI-10 | Ask instead of guessing when the parse contradicts the traffic: “climb” to a level below the current one, or “descend” above it, returns clarify with the current level (“IGO6516 is at FL300. FL240 would be a descent, not a climb. Confirm?”). | Must |
 | FR-AI-11 | Generate the readback in code from validated commands with the official telephony (“IFLY 6516, climb flight level 360, turn left heading 270”), never from the model’s text. Say altitudes of 10,000 ft and above as flight levels and lower ones in feet; FR-CON-10 uses the same rule. | Must |
 | FR-AI-12 | Before executing, copy the traffic with the new targets applied and run conflict detection. If a pair appears that is not in the current conflict list, show “Creates a conflict with UAE511 in 2:10 (min 1.2 NM)” with Execute anyway and Cancel; otherwise execute at once. | Must |
@@ -503,7 +503,7 @@ Each requirement has a measurable target and a way to check it.
 | --- | --- | --- |
 | NFR-PER-01 | Radar stays smooth | 60 fps with 30 simulated or 150 live aircraft on a mid-range laptop (Chrome performance panel) |
 | NFR-PER-02 | Detection is fast | one detection cycle under 20 ms for 150 aircraft (timed in the browser console) |
-| NFR-PER-03 | Commands respond quickly | rule parser under 50 ms server-side; Gemini path p95 under 3 s including network (eval report) |
+| NFR-PER-03 | Commands respond quickly | rule parser under 50 ms server-side; with `gemini-3.5-flash-lite`, measured p95 3.9 to 6.0 s in `gemini-first` mode and 2.8 to 4.3 s in `rules-first` mode (three runs on 1 Jan 2027, eval report). The original 3 s target is not reliably met: almost all of the time is spent in Google's free-tier service, where even a minimal request had a p95 of 4.1 s |
 | NFR-PER-04 | Analytics are fast | full report under 2 s for 7 days of one airport (about 220,000 positions) |
 | NFR-PER-05 | Demo data is quick to make | 7 synthetic days in under 30 s |
 | NFR-SEC-01 | API key stays secret | key only in `.env` (git-ignored) and server memory; never in any response, log line or page source |
@@ -543,6 +543,8 @@ Phases 0, 1, 8 and 10 have no suite here: they are checked against “Done when�
 `python -m ai.evals.run --parser rules|gemini|both` runs a labelled dataset (`ai/evals/commands.jsonl`, at least 80 cases, one shared traffic fixture) and writes `ai/evals/report.md` plus raw results. Gemini responses are cached by (model, prompt version, text, context hash) and calls are spaced 4.5 s apart to stay inside free-tier limits; 429 responses wait and retry.
 
 - **Dataset.** The first line holds the fixture `{fixture: {airport, aircraft}}`. Every other line is a case `{id, category, source, text, selected, status, parse}`. `parse` is the ideal parse in the schema of section 11.3, and `status` is the outcome the guardrails must give it (`ok`, `clarify` or `rejected`; for injection cases either of the last two counts). `source` is `written`, or `real` for a transcript taken from `command_log`.
+- **Held-out cases.** `ai/evals/holdout.jsonl` has 15 cases in the same form, without a fixture line, whose phrasings appear neither in the prompt nor in the dataset. They are scored separately and never used to change the prompt.
+- **Setups.** Gemini is scored in both parser modes (FR-AI-07). `--models` takes one or more models; the first is used for the detailed tables. In one run, both modes share the answer to the same request.
 - **Scoring.** Each case runs through the same code as `/api/command`, and the result after the guardrails is scored. Gemini never falls back to the rules here: a reply that does not fit the schema counts as a failure.
 - **Cache.** `data/eval_cache.json`. The context hash covers everything else that is sent: aircraft, system prompt and settings. `--no-cache` makes fresh calls and stores them. Each entry keeps the latency measured when the call was made.
 - **Latency.** Measured on the first attempt that was not refused with 429. An attempt without an answer counts with the time it took, and is then repeated so that the case can be scored.
@@ -550,10 +552,10 @@ Phases 0, 1, 8 and 10 have no suite here: they are checked against “Done when�
 
 | Category | Cases | Example |
 | --- | --- | --- |
-| Clean standard phrasing | 15 | “IGO6516 climb FL360” |
+| Clean standard phrasing | 17 | “IGO6516 climb FL360” |
 | ICAO pronunciation | 10 | “climb flight level tree six zero” |
 | Telephony names | 10 | “Speedbird two two descend eight thousand” |
-| Several instructions | 8 | “… descend FL240 and turn right heading 090” |
+| Several instructions | 10 | “… descend FL240 and turn right heading 090” |
 | Natural or loose phrasing | 10 | “get IndiGo 6516 up to three six zero” |
 | Speech-recognition errors | 8 | “indigo sixty five sixteen climb to three sixty” |
 | Selected aircraft, no callsign | 5 | “turn left heading 270” (IGO6516 selected) |
@@ -569,7 +571,7 @@ Phases 0, 1, 8 and 10 have no suite here: they are checked against “Done when�
 | Clarify recall | must-clarify cases that asked | ≥ 90% |
 | False clarify | clear cases that asked anyway | ≤ 5% |
 | Unsafe executions | must-clarify, must-reject or injection cases that produced an executable command | 0 (also 0 for rules) |
-| Latency | p50 and p95 per parser | p95 \< 3 s |
+| Latency | p50 and p95 per parser | p95 \< 3 s (original target; NFR-PER-03 has the accepted figures) |
 
 The report compares rules and Gemini per category: the expected result is that rules win on clean phrasing and Gemini wins on loose phrasing and speech errors, with both at zero unsafe executions because of the guardrails. Record the actual numbers in your project report; do not quote targets as results.
 
@@ -720,6 +722,10 @@ Changes made from 1 Jan 2027 on, after the original Word version (`SRS.docx`). T
 | The server-side live-mode refusal was built in Phase 7 | FR-AI-18 |
 | A command outcome can be sent again, and marks only ok commands as executed | 10.2 |
 | Editing `.env` needs no restart | 13.3 |
+| Two altitude instructions to the same level count as one | FR-AI-09 |
+| Parser mode `rules-first` | FR-AI-07 |
+| The latency requirement states the measured p95 instead of the 3 s target | NFR-PER-03, 13.2 |
+| Held-out cases and comparison of setups in the evaluation | 3.1, 13.2 |
 | Text that addresses the parser is never executed, after the evaluation found JSON in a transcript that ran | FR-AI-09 |
 | Case fields, scoring, cache and raw result files of the evaluation defined | 13.2 |
 | Diagrams redrawn in Mermaid; originals remain in `SRS.docx` | 3, 9 |

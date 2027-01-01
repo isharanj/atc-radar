@@ -1,6 +1,9 @@
 """ai/evals/run.py: scores the rules and Gemini on the labelled cases (SRS 13.2).
 
-Run with: python -m ai.evals.run --parser rules|gemini|both [--no-cache]
+Run with: python -m ai.evals.run --parser rules|gemini|both [--models NAME ...] [--no-cache]
+
+Gemini is scored in both parser modes of FR-AI-07. Each setup also runs the held-out
+cases, which are reported on their own.
 
 Every case goes through parse_command(), the code behind /api/command, and the
 result after the guardrails is scored. Gemini replies are cached in data/, because
@@ -12,8 +15,9 @@ import hashlib
 import json
 import math
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date
+from unittest import mock
 
 from ai import config, parser, schema
 from ai.gemini import MODES, Gemini, GeminiError, request_body
@@ -36,13 +40,26 @@ NOTES_MARKER = "<!-- Notes below this line are written by hand and kept by run.p
 VALUES = {"altitude": "altitude_ft", "heading": "heading_deg", "turn_by": "degrees", "speed": "speed_kt"}
 
 
+RULES = "Rules only"
+MODES_SHOWN = {"gemini-first": "Gemini-first", "rules-first": "Rules-first"}
+
+
 # --- Cases --------------------------------------------------------------------------------
 
 
 def load_cases():
     """Returns (fixture, cases)."""
-    first, *cases = (json.loads(line) for line in config.EVAL_CASES.read_text(encoding="utf-8").splitlines() if line.strip())
+    first, *cases = read_lines(config.EVAL_CASES)
     return first["fixture"], cases
+
+
+def load_holdout():
+    """Cases with phrasings that are neither in the prompt nor in the dataset. They use the same fixture."""
+    return read_lines(config.EVAL_HOLDOUT)
+
+
+def read_lines(file):
+    return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def expected(case, fixture):
@@ -65,7 +82,8 @@ class CachedGemini:
 
     def __init__(self, fresh):
         self.gemini = Gemini()
-        self.fresh = fresh  # --no-cache
+        self.fresh = fresh  # --no-cache: ask once in this run, whatever the cache holds
+        self.asked = set()  # keys fetched in this run
         self.entry = None  # of the last ask(): raw, mode, latency_ms, failures
         self.fetched = False  # did the last ask() call Gemini?
         self._last_call = -math.inf
@@ -82,9 +100,10 @@ class CachedGemini:
 
     def ask(self, text):
         key = self.key(text)
-        self.fetched = self.fresh or key not in self._cache
+        self.fetched = key not in self._cache or self.fresh and key not in self.asked
         if self.fetched:
             self._cache[key] = self.fetch(text)
+            self.asked.add(key)
             self.save()
         self.entry = self._cache[key]
         return self.entry["raw"], self.entry["mode"]
@@ -122,34 +141,30 @@ class CachedGemini:
 
 
 @contextmanager
-def parser_uses(client):
-    """Swap the Gemini client that parse_command() asks."""
-    original, parser.gemini = parser.gemini, client
-    try:
-        yield
-    finally:
-        parser.gemini = original
+def parser_uses(client, mode="gemini-first", model=None):
+    """Set what parse_command() works with: the Gemini client, the parser mode and the model."""
+    with mock.patch.object(parser, "gemini", client), mock.patch.object(config, "PARSER_MODE", mode):
+        with mock.patch.object(config, "model", lambda: model) if model else nullcontext():
+            yield
 
 
-def run_parser(name, fixture, cases, fresh=False):
-    """Run every case. Returns one scored row per case."""
-    client = CachedGemini(fresh) if name == "gemini" else NoGemini()
+def run_parser(client, fixture, cases, mode="gemini-first", model=None):
+    """Run every case through one setup. Returns one scored row per case."""
     rows = []
-    with parser_uses(client):
+    with parser_uses(client, mode, model):
         for number, case in enumerate(cases, 1):
+            client.entry, client.fetched = None, False
             start = time.perf_counter()
             got = parser.parse_command(case["text"], {"mode": "sim", **fixture, "selected": case["selected"]})
             latency = (time.perf_counter() - start) * 1000
-            extra = {}
-            if name == "gemini":
-                latency = client.entry["latency_ms"]
-                extra = {"cached": not client.fetched, "failures": client.entry["failures"], "raw_output": client.entry["raw"]}
+            extra = {"sent": client.entry is not None, "raw_output": got["raw_output"]}
+            if client.entry:
+                latency = client.entry["latency_ms"]  # the work around the request takes under 1 ms
+                extra |= {"cached": not client.fetched, "failures": client.entry["failures"], "raw_output": client.entry["raw"]}
                 if got["source"] != "gemini":  # the reply did not fit the schema and the rules answered
                     got = {**got, "status": "failed", "callsign": None, "commands": [], "issues": ["The reply does not fit the schema."]}
-            else:
-                extra = {"raw_output": got["raw_output"]}
             rows.append({**score(case, expected(case, fixture), got, latency), **extra})
-            if extra.get("cached") is False:
+            if client.fetched:
                 print(f"  {number}/{len(cases)} {case['id']}: {latency} ms, {'ok' if rows[-1]['exact'] else 'differs'}", flush=True)
     return rows
 
@@ -209,6 +224,7 @@ def metrics(rows):
         "false_clarify": share(r["asked"] for r in clear),
         "unsafe": sum(r["unsafe"] for r in rows) if len(clear) < len(rows) else None,
         "wrong_runs": sum(r["wrong_run"] for r in rows) if clear else None,
+        "sent": share(r.get("sent", False) for r in rows),
         "p50": percentile([r["latency_ms"] for r in rows], 50),
         "p95": percentile([r["latency_ms"] for r in rows], 95),
     }
@@ -216,8 +232,7 @@ def metrics(rows):
 
 # --- Report ---------------------------------------------------------------------------------
 
-NAMES = {"rules": "Rules", "gemini": "Gemini"}
-# metric -> (label, target for Gemini as words, is it met?)
+# metric -> (label, target for setups with Gemini as words, is it met?)
 TARGETS = {
     "exact": ("Exact match", "≥ 90%", lambda v: v >= 0.9),
     "callsign": ("Callsign accuracy", "≥ 95%", lambda v: v >= 0.95),
@@ -257,7 +272,7 @@ def describe(result):
 def interesting(results):
     """Worst first: unsafe, then ran the wrong thing, then the rest. New categories go before repeated ones."""
     failures = [(name, row) for name, rows in results.items() for row in rows if not row["exact"]]
-    failures.sort(key=lambda f: (not f[1]["unsafe"], not f[1]["wrong_run"], f[0] != "gemini"))  # the sort keeps the case order
+    failures.sort(key=lambda f: (not f[1]["unsafe"], not f[1]["wrong_run"], f[0] == RULES))  # the sort keeps the case order
     chosen = []
     while failures and len(chosen) < config.EVAL_FAILURES_SHOWN:
         seen = {row["category"] for _, row in chosen}
@@ -272,50 +287,66 @@ def interesting(results):
     return chosen
 
 
-def write_report(results, cases):
+def write_report(results, holdout, cases, model):
+    """results and holdout: {setup name: rows}. The detailed tables show the setups that use model."""
     overall = {name: metrics(rows) for name, rows in results.items()}
-    names = list(results)
+    names = [name for name in results if name == RULES or name.endswith(f"({model})")]
+    short = {name: name.split(" (")[0] for name in names}
+    with_gemini = [name for name in names if name != RULES]
     real = sum(c["source"] == "real" for c in cases)
     lines = [
         "<!-- ai/evals/report.md: written by ai/evals/run.py (SRS 13.2). Do not edit above the notes marker. -->",
         "# Command parser evaluation", "",
-        f"{date.today()}. {len(cases)} cases, {real} of them from real microphone transcripts. Every figure is measured. The targets of SRS 13.2 are shown only for comparison.", "",
+        f"{date.today()}. {len(cases)} cases, {real} of them from real microphone transcripts, and {len(next(iter(holdout.values())))} held-out cases. "
+        "Every figure is measured. The targets of SRS 13.2 are shown only for comparison.", "",
     ]
-    if "gemini" in results:
-        rows = results["gemini"]
-        cached = sum(r["cached"] for r in rows)
-        failed = sum(bool(r["failures"]) for r in rows)
+    if with_gemini:
+        rows = [r for part in (results, holdout) for name, rs in part.items() if name.startswith(MODES_SHOWN["gemini-first"]) for r in rs]
+        fetched, failed = sum(not r["cached"] for r in rows), sum(bool(r["failures"]) for r in rows)
         lines += [
-            f"Gemini: {code(config.model())}, prompt version {config.PROMPT_VERSION}. Answers from this run: {len(rows) - cached}; from the cache: {cached}. "
-            "A cached answer keeps the latency measured when it was fetched. "
+            f"Prompt version {config.PROMPT_VERSION}. Gemini answers from this run: {fetched}; from the cache: {len(rows) - fetched}. "
+            "A cached answer keeps the latency measured when it was fetched. Both parser modes use the same answer to the same request. "
             f"In {failed} cases the first attempt gave no answer; its time counts in the latency, and the case was asked again.", "",
         ]
-    lines += ["## Overall", ""]
+    lines += ["## Setups compared", ""]
+    lines += table(
+        ["Setup", "Exact match", "Unsafe executions", "Clarify recall", "p50", "p95", "Commands sent to Gemini"],
+        [[name, *(show(k, m[k]) for k in ("exact", "unsafe", "clarify_recall", "p50", "p95", "sent"))] for name, m in overall.items()],
+    )
+    lines += ["", "Rules-first latency depends on how many commands the rules can answer alone, so on the mix of cases.", ""]
+    lines += ["## Held-out cases", "", "New phrasings that are neither in the prompt nor in the dataset, scored on their own.", ""]
+    held = {name: metrics(rows) for name, rows in holdout.items()}
+    lines += table(
+        ["Setup", "Exact match", "Callsign accuracy", "Command F1", "Clarify recall", "False clarify", "Unsafe executions", "Wrong commands run"],
+        [[name, *(show(k, m[k]) for k in ("exact", "callsign", "f1", "clarify_recall", "false_clarify", "unsafe", "wrong_runs"))] for name, m in held.items()],
+    )
+    lines += ["", *(f"- {name}, {row['id']}: {code(row['text'])} gave {code(describe(row['got']))}; label {code(describe(row['expected']))}"
+                    for name, rows in holdout.items() if name != RULES and name.startswith(MODES_SHOWN["gemini-first"]) for row in rows if not row["exact"]), ""]
+
+    lines += [f"## Overall ({model})" if with_gemini else "## Overall", ""]
     body = []
     for metric, (label, target, met) in TARGETS.items():
-        row = [label, *(show(metric, overall[n][metric]) for n in names)]
-        if "gemini" in results:
-            row += [target or "–", "–" if not met else "yes" if met(overall["gemini"][metric]) else "**no**"]
-        body.append(row)
-    lines += table(["Metric", *(NAMES[n] for n in names), *(["Gemini target", "Gemini meets it"] if "gemini" in results else [])], body)
-    wrong = ", ".join(f"{NAMES[n]} {overall[n]['wrong_runs']}" for n in names)
+        cells = [show(metric, overall[n][metric]) + (" (**missed**)" if n in with_gemini and met and not met(overall[n][metric]) else "") for n in names]
+        body.append([label, *cells, target or "–"])
+    lines += table(["Metric", *short.values(), "Target with Gemini"], body)
+    wrong = ", ".join(f"{short[n]} {overall[n]['wrong_runs']}" for n in names)
     lines += ["", f"Clear cases that ran something other than the label: {wrong}. SRS 13.2 does not count these as unsafe; the readback shows them.", ""]
 
     groups = {key: {n: metrics([r for r in results[n] if r["category"] == key]) for n in names} for key in CATEGORIES}
     lines += ["## Exact match per category", ""]
-    lines += table(["Category", "Cases", *(NAMES[n] for n in names)], [
+    lines += table(["Category", "Cases", *short.values()], [
         [CATEGORIES[key], g[names[0]]["cases"], *(show("exact", g[n]["exact"]) for n in names)] for key, g in groups.items()
     ])
     lines += ["", "## All metrics per category", ""]
-    lines += table(["Category", "Parser", *(label for label, *_ in TARGETS.values())], [
-        [CATEGORIES[key], NAMES[n], *(show(m, g[n][m]) for m in TARGETS)] for key, g in groups.items() for n in names
+    lines += table(["Category", "Setup", *(label for label, *_ in TARGETS.values())], [
+        [CATEGORIES[key], short[n], *(show(m, g[n][m]) for m in TARGETS)] for key, g in groups.items() for n in names
     ])
-    chosen = interesting(results)
-    count = ", ".join(f"{NAMES[n]} {sum(not r['exact'] for r in results[n])}" for n in names)
+    chosen = interesting({name: results[name] for name in names})
+    count = ", ".join(f"{short[n]} {sum(not r['exact'] for r in results[n])}" for n in names)
     lines += ["", "## Failures", "", f"Cases that did not match: {count}. The {len(chosen)} shown are the most serious first, then one per category.", ""]
     for name, row in chosen:
         lines += [
-            f"### {row['id']}, {NAMES[name]}", "",
+            f"### {row['id']}, {short[name]}", "",
             f"- Input: {code(row['text'])}", f"- Parser output: {code(row['raw_output'])}",
             f"- Result: {code(describe(row['got']))}" + (f" ({code(' '.join(row['got']['issues']))})" if row["got"]["issues"] else ""),
             f"- Label: {code(describe(row['expected']))}", "",
@@ -323,24 +354,34 @@ def write_report(results, cases):
     old = config.EVAL_REPORT.read_text(encoding="utf-8") if config.EVAL_REPORT.exists() else ""
     notes = old.split(NOTES_MARKER, 1)[1] if NOTES_MARKER in old else "\n"
     config.EVAL_REPORT.write_text("\n".join(lines) + "\n" + NOTES_MARKER + notes, encoding="utf-8", newline="\n")
-    return overall
+    return overall, held
 
 
 def main():
     args = argparse.ArgumentParser(description="Score the command parsers on the labelled cases (SRS 13.2).")
     args.add_argument("--parser", choices=("rules", "gemini", "both"), default="both")
+    args.add_argument("--models", nargs="+", default=[config.model()], help="Gemini models to compare; the first is shown in detail")
     args.add_argument("--no-cache", action="store_true", help="ask Gemini again for every case")
     args = args.parse_args()
     fixture, cases = load_cases()
-    results = {}
-    for name in ("rules", "gemini") if args.parser == "both" else (args.parser,):
-        print(f"{NAMES[name]}: {len(cases)} cases")
-        results[name] = run_parser(name, fixture, cases, args.no_cache)
+    held_cases = load_holdout()
+    setups = {}  # name -> arguments of run_parser
+    if args.parser != "gemini":
+        setups[RULES] = (NoGemini(), "gemini-first", None)
+    if args.parser != "rules":
+        client = CachedGemini(args.no_cache)
+        setups |= {f"{label} ({model})": (client, mode, model) for model in args.models for mode, label in MODES_SHOWN.items()}
+    results, holdout = {}, {}
+    for name, (client, mode, model) in setups.items():
+        print(f"{name}: {len(cases)} cases and {len(held_cases)} held out", flush=True)
+        results[name] = run_parser(client, fixture, cases, mode, model)
+        holdout[name] = run_parser(client, fixture, held_cases, mode, model)
     config.EVAL_RESULTS.parent.mkdir(exist_ok=True)
-    config.EVAL_RESULTS.write_text(json.dumps(results, indent=1), encoding="utf-8")
-    overall = write_report(results, cases)
-    for name, m in overall.items():
-        print(f"{NAMES[name]}: " + ", ".join(f"{k} {show(k, v)}" for k, v in m.items() if v is not None))
+    config.EVAL_RESULTS.write_text(json.dumps({"cases": results, "holdout": holdout}, indent=1), encoding="utf-8")
+    overall, held = write_report(results, holdout, cases, args.models[0])
+    for name in setups:
+        for part, m in (("cases", overall[name]), ("held out", held[name])):
+            print(f"{name}, {part}: " + ", ".join(f"{k} {show(k, v)}" for k, v in m.items() if v is not None and k != "cases"))
     print(f"Report: {config.EVAL_REPORT}\nRaw results: {config.EVAL_RESULTS}")
 
 

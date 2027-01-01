@@ -10,6 +10,11 @@ from pathlib import Path
 
 from pipeline.config import ROOT_DIR, env
 
+# --- Parser mode (FR-AI-07) ----------------------------------------------------------
+# "gemini-first": Gemini reads every command; the rules answer if it cannot.
+# "rules-first":  the rules answer if their outcome is ok; Gemini reads the rest.
+PARSER_MODE = "gemini-first"
+
 # --- Gemini (FR-AI-05 to FR-AI-07, SRS 10.3, Appendix B) ---------------------------
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -53,6 +58,7 @@ FL_WORDING_FT = 10_000  # said as a flight level from here up, in feet below (FR
 # --- Evaluation (SRS 13.2) -------------------------------------------------------------
 EVAL_DIR = Path(__file__).parent / "evals"
 EVAL_CASES = EVAL_DIR / "commands.jsonl"
+EVAL_HOLDOUT = EVAL_DIR / "holdout.jsonl"
 EVAL_REPORT = EVAL_DIR / "report.md"
 EVAL_CACHE = ROOT_DIR / "data" / "eval_cache.json"  # data/ is git-ignored
 EVAL_RESULTS = ROOT_DIR / "data" / "eval_results.json"

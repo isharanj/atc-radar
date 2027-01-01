@@ -97,6 +97,7 @@ class GeminiTest(unittest.TestCase):
         self.key = KEY
         self.patch(config, "api_key", lambda: self.key)
         self.patch(config, "model", lambda: "test-model")
+        self.patch(config, "PARSER_MODE", "gemini-first")
         self.patch(config, "GEMINI_URL", f"http://127.0.0.1:{self.fake.server_port}/v1beta/models")
         self.patch(config, "RETRY_DELAY_S", 0.05)
         self.client = gemini.Gemini()
@@ -176,7 +177,7 @@ class GeminiTest(unittest.TestCase):
         aircraft = [{"cs": cs, "alt": int(alt)} for cs, alt in rows]
         self.assertGreaterEqual(len(examples), 8)
         outcomes = [parser.schema.validate(json.loads(out), parser.normalise(said), aircraft)["status"] for said, out in examples]
-        self.assertEqual(outcomes, ["ok"] * 4 + ["clarify"] * 2 + ["rejected"] + ["clarify"] * 2 + ["rejected"])
+        self.assertEqual(outcomes, ["ok"] * 6 + ["clarify"] * 2 + ["rejected"] + ["clarify"] * 2 + ["rejected"])
 
     def test_prompt_examples_give_fields_in_alphabetical_order(self):
         """In responseFormat mode the real API drops altitude_ft if verb comes before it (seen on 1 Jan 2027)."""
@@ -184,6 +185,30 @@ class GeminiTest(unittest.TestCase):
             for command in json.loads(out)["commands"]:
                 names = list(command)
                 self.assertEqual(names, ["type", *sorted(names[1:])])
+
+    # --- Parser mode rules-first (FR-AI-07) ---
+
+    LOOSE = "get indigo 6516 up to 360"  # the rules ask about this one
+
+    def test_rules_first_answers_without_gemini(self):
+        self.patch(config, "PARSER_MODE", "rules-first")
+        result = self.run_script()  # no request
+        self.assert_rules(result, None)
+        self.assertEqual((result["model"], result["prompt_version"]), (None, None))
+
+    def test_rules_first_asks_gemini_for_the_rest(self):
+        self.patch(config, "PARSER_MODE", "rules-first")
+        result = self.run_script(answer(GOOD), text=self.LOOSE)
+        self.assertEqual((result["source"], result["status"], result["fallback_reason"]), ("gemini", "ok", None))
+
+    def test_rules_first_keeps_the_question_if_gemini_fails(self):
+        self.patch(config, "PARSER_MODE", "rules-first")
+        result = self.run_script(RATE_LIMITED, text=self.LOOSE)
+        self.assertEqual((result["source"], result["status"], result["fallback_reason"], result["commands"]), ("rules", "clarify", "rate_limited", []))
+
+    def test_known_parser_mode(self):
+        mock.patch.stopall()
+        self.assertIn(config.PARSER_MODE, ("gemini-first", "rules-first"))
 
     # --- Transcript as data (NFR-SEC-03) ---
 
