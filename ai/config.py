@@ -8,7 +8,7 @@ so a key added to .env works without a restart. It is never stored here.
 import re
 from pathlib import Path
 
-from pipeline.config import env
+from pipeline.config import ROOT_DIR, env
 
 # --- Gemini (FR-AI-05 to FR-AI-07, SRS 10.3, Appendix B) ---------------------------
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -49,6 +49,17 @@ SPEED_KT = (160, 520)
 # --- Levels -------------------------------------------------------------------
 BARE_FLIGHT_LEVEL = (10, 450)  # an altitude in this range without a unit is a flight level
 FL_WORDING_FT = 10_000  # said as a flight level from here up, in feet below (FR-AI-11)
+
+# --- Evaluation (SRS 13.2) -------------------------------------------------------------
+EVAL_DIR = Path(__file__).parent / "evals"
+EVAL_CASES = EVAL_DIR / "commands.jsonl"
+EVAL_REPORT = EVAL_DIR / "report.md"
+EVAL_CACHE = ROOT_DIR / "data" / "eval_cache.json"  # data/ is git-ignored
+EVAL_RESULTS = ROOT_DIR / "data" / "eval_results.json"
+EVAL_SPACING_S = 4.5  # Appendix B
+EVAL_ATTEMPTS = 5  # chosen: for one case, not counting 429 replies
+EVAL_WAIT_MAX_S = 120  # chosen: a longer wait after a 429 means the daily limit, so the run stops
+EVAL_FAILURES_SHOWN = 5
 
 # --- Airline telephony (Appendix C) ---------------------------------------------
 # ICAO code -> (official telephony, used in readbacks; other names also accepted).

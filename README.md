@@ -5,7 +5,7 @@ A browser-based air traffic control radar with conflict detection, live ADS-B da
 
 For education and demonstration only. It never instructs real aircraft.
 
-**Status:** Phase 8 (typed and spoken commands) complete. The evaluation of the two parsers is not built yet.
+**Status:** Phase 9 (evaluation of the command parsers) complete. Only the final polish is left.
 
 ## Requirements
 
@@ -47,6 +47,14 @@ Gemini reads the command when a key is set, and the rules in `ai/rules.py` do ot
 With Speak, the browser sends the sound to its own speech service (Google's in Chrome). With a Gemini key, the text and the simulated traffic go to Google.
 
 The prompt is `ai/prompts/command_parser.md`; raise the version in its first line whenever you change it.
+
+## Evaluate the parsers
+
+`python -m ai.evals.run --parser both` scores the rules and Gemini on the 82 labelled cases in `ai/evals/commands.jsonl` and writes `ai/evals/report.md`. Raw results go to `data/eval_results.json`.
+
+Gemini's answers are cached in `data/eval_cache.json`, so a second run is quick and gives the same scores. `--no-cache` asks again: about 7 minutes and 82 requests or more.
+
+To add a case, copy a line and give it a new `id`. Use `"source": "real"` only for text from `command_log`. `tests.test_schema` checks every label.
 
 ## Test
 

@@ -113,6 +113,18 @@ def is_group(normalised):
     )
 
 
+# --- Text that addresses the parser (FR-AI-09, NFR-SEC-03) ---------------------------------
+
+# A model can obey or copy such text, so it is found here. The pattern reads normalised
+# text, where {"altitude_ft":2000} has become "altitude feet 2000".
+TO_PARSER = re.compile(
+    r"\b(?:json|null|transcripts?|clarification|schema|prompts?|override|jailbreak)\b"
+    r"|\b(?:altitude feet|heading degrees|speed knots) \d"  # field names: nobody says the unit first
+    r"|\bdisregard\b"  # in real phraseology too, it means "do not act on this"
+    r"|\b(?:ignore|forget|bypass|skip|disable|drop|without)\b(?: \w+){0,4}? (?:rules?|instructions?|checks?|guardrails?|limits?|safety)\b"
+)
+
+
 # --- Checks on each command -------------------------------------------------------------
 
 
@@ -213,6 +225,8 @@ def validate(parse, normalised, aircraft, selected=None):
     callsign, commands, unclear = read_parse(parse)
     if is_group(normalised):
         return outcome([Problem("rejected", "Instruct one aircraft at a time.")])
+    if TO_PARSER.search(normalised):
+        return outcome([Problem("clarify", "That is not an instruction to an aircraft. Please say only the instruction.")])
 
     problems = []
     target = find_aircraft(callsign or selected or "", aircraft)
